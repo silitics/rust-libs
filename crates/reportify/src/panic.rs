@@ -29,8 +29,7 @@ use tracing_error::SpanTrace;
 use crate::backtrace::Backtrace;
 use crate::error::Error;
 use crate::location::SourceLocation;
-#[cfg(feature = "color")]
-use crate::render::ColorMode;
+use crate::render::{ColorMode, escape_controls};
 use crate::report::Report;
 use crate::value::Value;
 
@@ -159,7 +158,7 @@ fn render_uncaught_panic(
         SpanTrace::capture(),
     )
     .message(message.to_owned());
-    append_pretty_panic_footer(format!("{report:?}"), options)
+    append_pretty_panic_footer(format!("{report:?}"), options, ColorMode::AutoStderr)
 }
 
 /// Append `options`' fields and `report_to` suggestion as a plain-text footer after
@@ -174,12 +173,18 @@ fn render_uncaught_panic(
 pub(crate) fn append_pretty_panic_footer(
     mut rendered: String,
     options: &PrettyPanicOptions,
+    color: ColorMode,
 ) -> String {
     use std::fmt::Write as _;
 
     let _ = write!(rendered, "\n\n━━━━\n\n");
     for (key, value) in &options.fields {
-        let _ = writeln!(rendered, "{key}: {value}");
+        let _ = writeln!(
+            rendered,
+            "{}: {}",
+            escape_controls(key),
+            escape_controls(&value.to_string())
+        );
     }
     let suggestion = match &options.report_to {
         Some(report_to) => {
@@ -187,17 +192,20 @@ pub(crate) fn append_pretty_panic_footer(
         }
         None => "this indicates a bug in the program".to_owned(),
     };
-    rendered.push_str(&style_footer_suggestion(&suggestion));
+    rendered.push_str(&style_footer_suggestion(
+        &escape_controls(&suggestion),
+        color,
+    ));
     rendered
 }
 
 #[cfg(feature = "color")]
-fn style_footer_suggestion(text: &str) -> String {
-    crate::render::styled(console::style(text).cyan(), ColorMode::AutoStderr).to_string()
+fn style_footer_suggestion(text: &str, color: ColorMode) -> String {
+    crate::render::styled(console::style(text).cyan(), color).to_string()
 }
 
 #[cfg(not(feature = "color"))]
-fn style_footer_suggestion(text: &str) -> String {
+fn style_footer_suggestion(text: &str, _color: ColorMode) -> String {
     text.to_owned()
 }
 
@@ -207,9 +215,9 @@ fn style_footer_suggestion(text: &str) -> String {
 /// panic built from an already-existing [`Report`] (e.g.
 /// [`ResultExt::expect_ok`](crate::ResultExt::expect_ok)) the same footer an ordinary
 /// uncaught panic gets under [`install_pretty_panic_hook`].
-pub(crate) fn decorate_with_pretty_panic_options(rendered: String) -> String {
+pub(crate) fn decorate_with_pretty_panic_options(rendered: String, color: ColorMode) -> String {
     match PRETTY_PRINT.get() {
-        Some(options) => append_pretty_panic_footer(rendered, options),
+        Some(options) => append_pretty_panic_footer(rendered, options, color),
         None => rendered,
     }
 }

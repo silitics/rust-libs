@@ -25,7 +25,6 @@ pub(crate) trait AnyReport: Send + Sync {
     fn error_as_std(&self) -> Option<&(dyn StdError + 'static)>;
     fn error_any(&self) -> &dyn Any;
     fn context(&self) -> &Context;
-    fn context_mut(&mut self) -> &mut Context;
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync>;
 
     /// The error as an erased report, if the error is one, e.g., a report that went
@@ -39,23 +38,108 @@ pub(crate) trait AnyReport: Send + Sync {
         })
     }
 
-    /// The line a rendered report starts with: the most recent message annotation, or
-    /// else the error's own message, or else the error's type name.
-    fn write_headline(&self, f: &mut dyn std::fmt::Write) -> std::fmt::Result {
-        match crate::annotation::headline(self.context().annotations()) {
-            Some(headline) => f.write_str(headline),
-            None => match self.error_message() {
-                Some(message) => write!(f, "{message}"),
-                None => f.write_str(self.error_type_name()),
-            },
-        }
-    }
-
+    /// The line a rendered report starts with. See [`write_headline`].
     fn headline(&self) -> String {
         let mut headline = String::new();
-        let _ = self.write_headline(&mut headline);
+        let _ = write_headline(self.as_node(), &mut headline);
         headline
     }
+
+    fn as_node(&self) -> &dyn AnyReport;
+
+    /// Move the reports nested in this one, its cause, factors, and an erased report as
+    /// its error, to `out`, so that they can be dropped iteratively.
+    fn take_nested(&mut self, out: &mut Vec<ErasedReport>);
+}
+
+/// Write the line a rendered report starts with: the most recent message annotation, or
+/// else the error's own message, or else the error's type name.
+///
+/// An erased report as the error without a message annotation has the erased report's
+/// headline. Such wrappers are followed iteratively, so a long chain of them cannot
+/// overflow the stack.
+pub(crate) fn write_headline(
+    mut node: &dyn AnyReport,
+    f: &mut dyn std::fmt::Write,
+) -> std::fmt::Result {
+    for _ in 0..MAX_NESTING {
+        if let Some(headline) = crate::annotation::headline(node.context().annotations()) {
+            return f.write_str(headline);
+        }
+        match node.error_as_erased() {
+            Some(erased) => node = erased.node(),
+            None => {
+                return match node.error_message() {
+                    Some(message) => write!(f, "{message}"),
+                    None => f.write_str(node.error_type_name()),
+                };
+            }
+        }
+    }
+    f.write_str(node.error_type_name())
+}
+
+/// Drop reports one at a time, moving the reports nested in each to the stack first, so
+/// that dropping a deeply nested report cannot overflow the stack.
+pub(crate) fn drop_iteratively(mut stack: Vec<ErasedReport>) {
+    while let Some(mut report) = stack.pop() {
+        report.inner.take_nested(&mut stack);
+    }
+}
+
+impl Drop for ErasedReport {
+    fn drop(&mut self) {
+        let mut nested = Vec::new();
+        self.inner.take_nested(&mut nested);
+        drop_iteratively(nested);
+    }
+}
+
+/// Placeholder left in an erased report whose report was moved out while dropping.
+///
+/// It is zero-sized, so boxing it does not allocate. Only `take_nested` is ever called
+/// on it.
+struct Detached;
+
+impl AnyReport for Detached {
+    fn error_type_name(&self) -> &'static str {
+        "detached"
+    }
+
+    fn error_message(&self) -> Option<&dyn Display> {
+        None
+    }
+
+    fn error_code(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn error_source(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
+
+    fn error_as_std(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
+
+    fn error_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn context(&self) -> &Context {
+        static EMPTY: std::sync::LazyLock<Context> = std::sync::LazyLock::new(Context::empty);
+        &EMPTY
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
+        self
+    }
+
+    fn as_node(&self) -> &dyn AnyReport {
+        self
+    }
+
+    fn take_nested(&mut self, _out: &mut Vec<ErasedReport>) {}
 }
 
 /// Most reports nested in each other, through causes, factors, or sources, that
@@ -114,8 +198,16 @@ impl<E: Error> AnyReport for Inner<E> {
         &self.context
     }
 
-    fn context_mut(&mut self) -> &mut Context {
-        &mut self.context
+    fn as_node(&self) -> &dyn AnyReport {
+        self
+    }
+
+    fn take_nested(&mut self, out: &mut Vec<ErasedReport>) {
+        out.extend(self.context.cause.take());
+        out.append(&mut self.context.factors);
+        if let Some(erased) = (&mut self.error as &mut dyn Any).downcast_mut::<ErasedReport>() {
+            out.push(erased.detach());
+        }
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
@@ -157,7 +249,8 @@ impl ErasedReport {
         self.inner.error_message()
     }
 
-    /// Stable code of the erased error, if any.
+    /// Stable code of the report: the code set with [`Report::code`], or else the error's
+    /// own [`Error::code`], if any.
     #[must_use]
     pub fn error_code(&self) -> Option<&'static str> {
         self.inner.error_code()
@@ -188,10 +281,9 @@ impl ErasedReport {
         clippy::missing_panics_doc,
         reason = "checking the error's type first makes the downcast infallible"
     )]
-    pub fn downcast<E: Error>(self) -> Result<Report<E>, Self> {
+    pub fn downcast<E: Error>(mut self) -> Result<Report<E>, Self> {
         if self.inner.error_any().is::<E>() {
-            let inner = self
-                .inner
+            let inner = std::mem::replace(&mut self.inner, Box::new(Detached))
                 .into_any()
                 .downcast::<Inner<E>>()
                 .expect("the error is an `E`, so the report is an `Inner<E>`");
@@ -218,9 +310,11 @@ impl ErasedReport {
 }
 
 impl ErasedReport {
-    /// Detach the report's cause, e.g., to drop a long chain of causes iteratively.
-    pub(crate) fn take_cause(&mut self) -> Option<ErasedReport> {
-        self.inner.context_mut().cause.take()
+    /// Move the report out, leaving a placeholder that never allocates.
+    fn detach(&mut self) -> ErasedReport {
+        ErasedReport {
+            inner: std::mem::replace(&mut self.inner, Box::new(Detached)),
+        }
     }
 
     /// The erased report as seen by rendering and export.

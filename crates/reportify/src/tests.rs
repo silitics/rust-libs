@@ -241,7 +241,8 @@ fn expect_ok_panic_includes_report_to_suggestion_and_fields_as_a_footer() {
     let options = crate::PrettyPanicOptions::new()
         .with_report_to("https://example.com/issues/new")
         .with_field("version", "1.2.3");
-    let footed = crate::panic::append_pretty_panic_footer(rendered.clone(), &options);
+    let footed =
+        crate::panic::append_pretty_panic_footer(rendered.clone(), &options, ColorMode::Never);
     // The footer is appended after the report's own rendering, not attached to it.
     assert!(footed.starts_with(&rendered));
     assert!(footed.contains("please report it at https://example.com/issues/new"));
@@ -1162,12 +1163,74 @@ fn long_cause_chains_render_export_and_drop_without_overflowing() {
 }
 
 #[test]
-fn escalated_reports_reuse_the_backtrace_of_their_cause() {
+fn escalated_reports_reuse_the_backtrace_of_their_chain_on_the_same_thread() {
     let report = Report::<TestError>::whatever("root");
+    let once = report.escalate(OtherError(()));
+    assert!(!once.context().has_backtrace());
+    let twice = once.escalate(TestError(()));
+    assert!(!twice.context().has_backtrace());
+}
+
+#[test]
+fn escalated_reports_capture_a_backtrace_on_another_thread() {
+    let report = std::thread::spawn(|| Report::<TestError>::whatever("root"))
+        .join()
+        .expect("the thread does not panic");
     let had_backtrace = report.context().has_backtrace();
     let escalated = report.escalate(OtherError(()));
-    assert!(
-        !had_backtrace || !escalated.context().has_backtrace(),
-        "an escalated report must not capture a second backtrace"
-    );
+    // Backtraces are opt-in (`RUST_BACKTRACE=1`).
+    assert_eq!(escalated.context().has_backtrace(), had_backtrace);
+    let again = escalated.escalate(TestError(()));
+    assert!(!again.context().has_backtrace());
+}
+
+#[test]
+fn deep_wrapper_chains_display_render_export_and_drop_without_overflowing() {
+    let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
+    for _ in 0..100_000 {
+        erased = ErasedReport::new(erased);
+    }
+    let report = Report::new(erased);
+    let _ = report.to_string();
+    let text = format!("{report:#}");
+    assert!(text.contains("further reports omitted"), "{text}");
+    let _ = report.export();
+    drop(report);
+}
+
+#[test]
+fn deep_factor_chains_drop_without_overflowing() {
+    let mut report = Report::<TestError>::whatever("root");
+    for _ in 0..100_000 {
+        report = Report::<TestError>::whatever("level").with_factor(report);
+    }
+    let text = format!("{report:#}");
+    assert!(text.contains("further reports omitted"), "{text}");
+    drop(report);
+}
+
+#[test]
+fn display_and_codes_escape_control_characters() {
+    let report = Report::<TestError>::whatever("bad\u{1b}[31mred").code("E\u{7}");
+    assert!(!report.to_string().contains('\u{1b}'));
+    assert!(!format!("{report:#}").contains('\u{7}'));
+}
+
+#[test]
+fn rendering_escapes_bidirectional_formatting_characters() {
+    let report =
+        Report::<TestError>::whatever("user \u{202E}nimda\u{2066}").field("name", "\u{200F}x");
+    for text in [report.to_string(), format!("{report:#}")] {
+        assert!(
+            !text.contains(['\u{202E}', '\u{2066}', '\u{200F}']),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn wrappers_with_codes_are_rendered() {
+    let inner = ErasedReport::from(Report::<TestError>::whatever("inner"));
+    let report = Report::new(inner).code("E_OUTER");
+    assert!(format!("{report:#}").contains("[E_OUTER]"));
 }

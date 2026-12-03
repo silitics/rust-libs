@@ -1,7 +1,6 @@
 //! Tree-drawing: connectors, indentation, and recursion over a report's narrative,
 //! fields, cause, and factors.
 
-use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt::Display;
 
@@ -10,7 +9,9 @@ use crate::context::Context;
 use crate::erased::{AnyReport, MAX_NESTING};
 #[cfg(feature = "color")]
 use crate::render::styled;
-use crate::render::{Charset, ColorMode, Detail, RenderOptions, resolve_wrap_width, trailer};
+use crate::render::{
+    Charset, ColorMode, Detail, RenderOptions, escape_controls, resolve_wrap_width, trailer,
+};
 use crate::value::Visibility;
 
 struct Connectors {
@@ -127,7 +128,11 @@ impl<'a> Renderer<'a> {
         let context = node.context();
         let headline = escape_controls(&node.headline()).into_owned();
         let styled_headline = match node.error_code() {
-            Some(code) => format!("{} [{code}]", style_headline(self.color, &headline)),
+            Some(code) => format!(
+                "{} [{}]",
+                style_headline(self.color, &headline),
+                escape_controls(code)
+            ),
             None => style_headline(self.color, &headline),
         };
         let wrapped_headline = self.wrap(&styled_headline, prefix_len);
@@ -150,7 +155,7 @@ impl<'a> Renderer<'a> {
         if self.detail != Detail::Compact {
             children.push(Child::Line(format!(
                 "at {}",
-                style_location(self.color, context.location())
+                style_location(self.color, escape_controls(&context.location().to_string()))
             )));
         }
 
@@ -385,30 +390,10 @@ fn style_suggestion(_color: ColorMode, text: &str) -> String {
     format!("suggestion: {text}")
 }
 
-/// Replace control characters other than line breaks and tabs with escapes, so that
-/// text from errors and reports cannot control the terminal it is rendered to.
-fn escape_controls(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(is_escaped) {
-        return Cow::Borrowed(text);
-    }
-    let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        if is_escaped(c) {
-            escaped.extend(c.escape_unicode());
-        } else {
-            escaped.push(c);
-        }
-    }
-    Cow::Owned(escaped)
-}
-
-fn is_escaped(c: char) -> bool {
-    c.is_control() && c != '\n' && c != '\t'
-}
-
 /// Whether a context has nothing to show besides its location and backtrace.
 fn is_bare(context: &Context) -> bool {
-    context.annotations().is_empty()
+    context.code.is_none()
+        && context.annotations().is_empty()
         && context.fields().is_empty()
         && context.cause().is_none()
         && context.factors().is_empty()

@@ -5,6 +5,8 @@ use tracing_error::SpanTrace;
 #[cfg(feature = "spantrace")]
 use tracing_error::SpanTraceStatus;
 
+use std::thread::ThreadId;
+
 use crate::annotation::Annotation;
 use crate::backtrace::Backtrace;
 use crate::erased::ErasedReport;
@@ -22,6 +24,9 @@ pub struct Context {
     pub(crate) fields: Vec<Field>,
     pub(crate) location: SourceLocation,
     pub(crate) backtrace: Backtrace,
+    /// Thread that captured the backtrace of this report or of the nearest report in its
+    /// chain of causes that has one.
+    pub(crate) chain_backtrace_thread: Option<ThreadId>,
     #[cfg(feature = "spantrace")]
     pub(crate) spantrace: SpanTrace,
     pub(crate) cause: Option<ErasedReport>,
@@ -29,13 +34,12 @@ pub struct Context {
 }
 
 impl Drop for Context {
-    /// Drop the chain of causes iteratively, as dropping a long chain recursively could
-    /// overflow the stack.
+    /// Drop the cause and factors iteratively, as dropping a deeply nested report
+    /// recursively could overflow the stack.
     fn drop(&mut self) {
-        let mut next = self.cause.take();
-        while let Some(mut cause) = next {
-            next = cause.take_cause();
-        }
+        let mut nested: Vec<ErasedReport> = self.cause.take().into_iter().collect();
+        nested.append(&mut self.factors);
+        crate::erased::drop_iteratively(nested);
     }
 }
 
@@ -47,15 +51,44 @@ impl Context {
 
     /// Capture the context of a report escalated from `cause`.
     ///
-    /// The backtrace of the cause covers the escalation, which usually happens a few
-    /// frames above it, so a backtrace is only captured if the cause has none.
+    /// A report is usually escalated a few frames above where its chain of causes
+    /// captured a backtrace, which then already covers the escalation. So a backtrace is
+    /// only captured if no report in the chain has one or if it was captured on another
+    /// thread, e.g., for an error returned from a spawned thread.
     #[track_caller]
     pub(crate) fn capture_escalated(cause: &Context) -> Self {
-        Self::capture_with(if cause.has_backtrace() {
+        let covered = cause
+            .chain_backtrace_thread
+            .is_some_and(|thread| thread == std::thread::current().id());
+        let mut context = Self::capture_with(if covered {
             Backtrace::disabled()
         } else {
             Backtrace::capture()
-        })
+        });
+        if context.chain_backtrace_thread.is_none() {
+            context.chain_backtrace_thread = cause.chain_backtrace_thread;
+        }
+        context
+    }
+
+    /// An empty context without location, backtrace, or span trace.
+    pub(crate) fn empty() -> Self {
+        Self {
+            code: None,
+            annotations: Vec::new(),
+            fields: Vec::new(),
+            location: SourceLocation {
+                file: std::borrow::Cow::Borrowed(""),
+                line: 0,
+                column: 0,
+            },
+            backtrace: Backtrace::disabled(),
+            chain_backtrace_thread: None,
+            #[cfg(feature = "spantrace")]
+            spantrace: SpanTrace::new(tracing::Span::none()),
+            cause: None,
+            factors: Vec::new(),
+        }
     }
 
     #[track_caller]
@@ -65,12 +98,20 @@ impl Context {
             annotations: Vec::new(),
             fields: Vec::new(),
             location: SourceLocation::caller(),
+            chain_backtrace_thread: crate::context::current_thread_if(&backtrace),
             backtrace,
             #[cfg(feature = "spantrace")]
             spantrace: SpanTrace::capture(),
             cause: None,
             factors: Vec::new(),
         }
+    }
+
+    /// Code set on the report with [`Report::code`](crate::Report::code), if any. It
+    /// takes precedence over the error's own [`Error::code`](crate::Error::code).
+    #[must_use]
+    pub fn code(&self) -> Option<&'static str> {
+        self.code
     }
 
     /// The report's narrative: messages and suggestions, in the order they were added.
@@ -139,4 +180,9 @@ impl Context {
     pub fn factors(&self) -> &[ErasedReport] {
         &self.factors
     }
+}
+
+/// The current thread if `backtrace` was captured, which it was on this thread.
+pub(crate) fn current_thread_if(backtrace: &Backtrace) -> Option<ThreadId> {
+    backtrace.is_captured().then(|| std::thread::current().id())
 }

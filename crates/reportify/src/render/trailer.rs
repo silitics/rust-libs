@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 
 use crate::context::Context;
+#[cfg(feature = "spantrace")]
+use crate::render::escape_controls;
 use crate::render::{Charset, ColorMode};
 
 /// Whether a context has anything a [`Detail::Verbose`](crate::render::Detail::Verbose)
@@ -39,6 +41,7 @@ pub(super) fn render_trailer(
     }
     #[cfg(feature = "spantrace")]
     if context.has_spantrace() {
-        let _ = writeln!(out, "Span trace:\n{}", context.spantrace());
+        let spantrace = context.spantrace().to_string();
+        let _ = writeln!(out, "Span trace:\n{}", escape_controls(&spantrace));
     }
 }

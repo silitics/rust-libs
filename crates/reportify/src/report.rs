@@ -240,8 +240,11 @@ impl<E: Error> Report<E> {
     /// a cause to an already-existing report, only to derive a new report from an old
     /// one.
     ///
-    /// The new report captures a backtrace only if `self` has none, as the backtrace of
-    /// `self` already covers the escalation.
+    /// The new report captures a backtrace only if no report in the chain of `self` has
+    /// one from the current thread. Escalation usually happens a few frames above where
+    /// that backtrace was captured, so it already covers the escalation, and the new
+    /// report's location records where it happened. A report escalated on another thread
+    /// gets its own backtrace.
     ///
     /// ```
     /// use reportify::{new_whatever_type, Report, Whatever};
@@ -356,6 +359,7 @@ impl<E: Error> Report<E> {
                     annotations: Vec::new(),
                     fields: Vec::new(),
                     location,
+                    chain_backtrace_thread: crate::context::current_thread_if(&backtrace),
                     backtrace,
                     #[cfg(feature = "spantrace")]
                     spantrace,

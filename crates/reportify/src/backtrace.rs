@@ -9,9 +9,9 @@ use std::fmt;
 #[cfg(feature = "backtrace")]
 use std::fmt::Write as _;
 
-use crate::render::ColorMode;
 #[cfg(all(feature = "backtrace", feature = "color"))]
 use crate::render::styled;
+use crate::render::{ColorMode, escape_controls};
 
 /// A captured backtrace. See [`Context::backtrace`](crate::Context::backtrace).
 pub struct Backtrace(Repr);
@@ -104,7 +104,7 @@ impl Backtrace {
     #[cfg(not(feature = "backtrace"))]
     pub(crate) fn write(&self, out: &mut String, _color: ColorMode) -> fmt::Result {
         use std::fmt::Write as _;
-        writeln!(out, "{}", self.0)
+        writeln!(out, "{}", escape_controls(&self.0.to_string()))
     }
 
     /// Every captured frame, unfiltered, unlike [`Backtrace::write`]'s frame-skipped
@@ -263,13 +263,18 @@ fn render_skipped(
                     write!(out, "     ")?;
                 }
                 if let Some(name) = symbol.name() {
-                    write!(out, " {}", style_symbol(color, &format!("{name:#}")))?;
+                    let name = format!("{name:#}");
+                    write!(out, " {}", style_symbol(color, &escape_controls(&name)))?;
                 }
                 if let Some(addr) = symbol.addr() {
                     write!(out, " {}", style_address(color, &format!("({addr:?})")))?;
                 }
                 if let Some(file) = symbol.filename() {
-                    write!(out, "\n      at {}", file.to_string_lossy())?;
+                    write!(
+                        out,
+                        "\n      at {}",
+                        escape_controls(&file.to_string_lossy())
+                    )?;
                     if let Some(line) = symbol.lineno() {
                         write!(out, ":{line}")?;
                         if let Some(column) = symbol.colno() {

@@ -156,7 +156,7 @@ pub struct ExportedSpan {
 pub struct ExportedReport {
     /// Error type name.
     pub error_type: String,
-    /// Error code.
+    /// Code set on the report, or else the error's own code.
     pub error_code: Option<String>,
     /// The line a rendered report starts with: the most recent
     /// [`Message`](crate::Message) annotation, or else the error's own message, or else

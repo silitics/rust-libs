@@ -34,7 +34,7 @@ macro_rules! new_whatever_type {
 
 /// Create a freeform report and return it as an error.
 ///
-/// Takes the same arguments as [`whatever!`].
+/// Takes the same arguments as [`whatever!`](crate::whatever!).
 #[macro_export]
 macro_rules! bail {
     ($($arg:tt)*) => {

@@ -356,12 +356,13 @@ pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
 /// Format a report for [`Display`](std::fmt::Display): its headline, or with `{:#}`, the
 /// whole report.
 ///
-/// Neither depends on the terminal: the alternate form never uses colors or wraps.
+/// Neither depends on the terminal: the alternate form never uses colors or wraps. Both
+/// escape control characters.
 pub(crate) fn display(node: &dyn AnyReport, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     if f.alternate() {
         f.write_str(&render(node, RenderOptions::new().color(ColorMode::Never)))
     } else {
-        node.write_headline(f)
+        f.write_str(&escape_controls(&node.headline()))
     }
 }
 
@@ -404,4 +405,30 @@ pub(crate) fn resolve_wrap_width(wrap: WrapMode) -> Option<usize> {
         WrapMode::Fixed(width) => Some(width),
         WrapMode::Never | WrapMode::AutoStdout | WrapMode::AutoStderr => None,
     }
+}
+
+/// Replace control characters other than line breaks and tabs, and bidirectional
+/// formatting characters, with escapes, so that text from errors and reports can neither
+/// control the terminal it is written to nor disguise the text around it.
+pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(is_escaped) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_escaped(c) {
+            escaped.extend(c.escape_unicode());
+        } else {
+            escaped.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(escaped)
+}
+
+fn is_escaped(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
 }

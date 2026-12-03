@@ -79,13 +79,13 @@
 //!
 //! [`ResultExt::log_error`]/[`ResultExt::log_warning`]/[`ResultExt::log_info`] log a
 //! report through `tracing` at the matching level and return the success value as an
-//! `Option`, discarding the report either way; [`ResultExt::ignore`] is `log_error` with
-//! the value discarded too. The rendered report becomes the event's message; the
-//! error's [`Error::type_name`] and [`Error::code`] (when it has one) are attached as
-//! separate `error.type`/`error.code` fields, so a structured subscriber can filter or
-//! group on them without parsing the message text. `tracing` is consequently always a
-//! dependency, not an opt-in feature: these are the only methods that actually consume
-//! a report, rather than annotate or propagate it further.
+//! `Option`, discarding the report either way. The rendered report becomes the event's
+//! message. The error's [`Error::type_name`] and the report's code (from
+//! [`Report::code`], or else [`Error::code`]) are attached as separate
+//! `error.type`/`error.code` fields, and the calling location as `code.file.path` and
+//! `code.line.number`, so a structured subscriber can filter or group on them without
+//! parsing the message text. `tracing` is therefore a required dependency rather than an
+//! opt-in feature.
 //!
 //! # Export
 //!
@@ -125,6 +125,15 @@
 //! also `Report::new`/`Context::capture` on one end and the runtime's launch machinery on
 //! the other. This needs the `backtrace` feature; without it, a captured backtrace
 //! renders unfiltered.
+//!
+//! Rendering escapes control characters other than line breaks and tabs, and
+//! bidirectional formatting characters, wherever they occur, including in backtraces and
+//! span traces. Text from an error therefore cannot control the terminal or disguise the
+//! rest of the report. Export keeps all text as it is.
+//!
+//! Backtrace symbols are resolved when a report is first rendered or exported, not when
+//! it is created. A frame in a library that was unloaded in between, e.g., with
+//! `dlclose`, therefore resolves to the wrong symbol or none.
 //!
 //! A configuration file that could not be read at all, escalated into a higher-level
 //! error with a field and a suggestion attached, renders like this:

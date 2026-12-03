@@ -16,7 +16,7 @@
   `ErasedReport::new`.
 - `ResultExt::assert_ok` is now `ResultExt::expect_ok`, as it behaves like `expect`.
 - `ResultExt::ignore` is gone, as its name hid that it logs an error. Use
-  `let _ = result.log_error();`.
+  `result.log_error();`.
 - The `Result` alias is gone. Use `Result<T, Report<E>>`.
 - `SourceLocation::file` is a `Cow<'static, str>`, so capturing a location no longer
   allocates.
@@ -30,6 +30,7 @@
 
 - `Report::code` and `ResultExt::code` set a stable code on a report, taking precedence
   over the error's own code, so reports of standard errors can have one too.
+  `Context::code` returns it.
 - `ErasedReport::downcast` recovers the typed report, and `ErasedReport::render` and
   `ErasedReport::export_with` render and export erased reports directly.
 - `Value` converts from `usize`, `isize`, `u128`, `i128`, `char`, and `Cow<str>`.
@@ -37,7 +38,6 @@
   `whatever!` and `bail!` accept any expression that converts into a message.
 - Log events of `ResultExt::log_error` and its siblings carry the caller's file and line
   as `code.file.path` and `code.line.number`.
-
 - `ErasedReport` implements `std::error::Error`, with the report's cause or the error's
   source as its source, and reports convert into `Box<dyn std::error::Error + Send +
   Sync>`.
@@ -48,9 +48,11 @@
 ### Fixes
 
 - Reports resolve backtrace symbols only when they are rendered or exported, and an
-  escalated report reuses the backtrace of its cause instead of capturing another one.
-- Rendering escapes control characters in messages, fields, and sources, so text from
-  errors cannot control the terminal.
+  escalated report captures a backtrace only if its chain of causes has none from the
+  same thread.
+- Rendering escapes control characters and bidirectional formatting characters in all
+  text it writes, so text from errors can neither control the terminal nor disguise the
+  report.
 - Rendering and export follow at most 256 nested reports, and dropping a report drops
   its chain of causes iteratively, so a long chain cannot overflow the stack.
 - Non-finite floats in fields serialize as `"NaN"`, `"inf"`, and `"-inf"` instead of

@@ -170,9 +170,11 @@ pub trait ResultExt<T, Err: Error> {
     ///
     /// Panics, showing `invariant` and the full rendered report, if `self` was `Err`.
     /// Escalates the original report first, so the panic shows this call's own location
-    /// and backtrace (where the assumption was made) with the original report nested
-    /// underneath as its cause (where the failure actually happened) — both are usually
-    /// needed to debug a violated invariant. If left uncaught, this prints just that
+    /// (where the assumption was made) with the original report nested underneath as its
+    /// cause (where the failure actually happened). Both are usually needed to debug a
+    /// violated invariant. Like [`Report::escalate`](crate::Report::escalate), this only
+    /// captures a backtrace if the original report's chain has none from this thread. If
+    /// left uncaught, this prints just that
     /// rendered text to stderr, not the default panic hook's own "thread panicked at"
     /// banner and (with `RUST_BACKTRACE` set) its separate, unfiltered backtrace, which
     /// would otherwise show up redundantly right next to the ones already inside the
@@ -284,8 +286,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
 }
 
 /// Marker error escalated into by [`ResultExt::expect_ok`], so the resulting panic
-/// carries the assert call's own location and backtrace, with the original report kept
-/// as its cause.
+/// carries the call's own location, with the original report kept as its cause.
 struct InvariantViolation;
 
 impl Debug for InvariantViolation {
@@ -447,9 +448,12 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                             .verbose()
                             .color(crate::render::ColorMode::Never),
                     ),
+                    crate::render::ColorMode::Never,
                 );
-                let colored =
-                    crate::panic::decorate_with_pretty_panic_options(format!("{escalated:?}"));
+                let colored = crate::panic::decorate_with_pretty_panic_options(
+                    format!("{escalated:?}"),
+                    crate::render::ColorMode::AutoStderr,
+                );
                 crate::panic::panic_rendered(plain, colored)
             }
         }

@@ -1,6 +1,6 @@
 [package]
 name = "anyver"
-version = "0.3.0"
+version = "0.3.1"
 description = "Parse versions of any scheme, such as SemVer and CalVer, compare them, and match them against requirements."
 edition = "2024"
 rust-version = "1.85"

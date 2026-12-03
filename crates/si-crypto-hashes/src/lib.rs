@@ -1,6 +1,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-//! This crate provides a reusable functionality for working with typical cryptographic
-//! hashes.
+//! Compute, parse, and display cryptographic hash digests.
+//!
+//! A [`HashDigest`] pairs a digest with the [`HashAlgorithm`] that computed it, so that
+//! digests of different algorithms cannot be mixed up. Digests display and parse as
+//! `<algorithm>_<hex>`, e.g., `sha256_dffd…`:
 //!
 //! ```rust
 //! # use std::str::FromStr;
@@ -24,19 +27,16 @@
 //! assert_eq!(hasher.finalize(), digest);
 //! ```
 //!
-//! For parsing, the string representation is expected to be in the format
-//! `<algorithm>_<digest>` or `<algorithm>:<digest>`.
-//!
-//! The algorithm must be one of the following:
+//! Parsing accepts `<algorithm>_<hex>` and the legacy `<algorithm>:<hex>`, where the
+//! algorithm is one of the following:
 //!
 //! - `sha256`
 //! - `sha512_256` or `sha512-256`
 //! - `sha512`
 //!
-//! Note that the underscore representation is preferred as it can be selected by double
-//! clicking in most applications.
-//!
-//! In the future, we may add additional hash algorithms.
+//! The underscore form is preferred, as double-clicking selects it as one word in most
+//! applications. [`HashAlgorithm`] is non-exhaustive, so adding an algorithm is not a
+//! breaking change.
 //!
 //! # Features
 //!
@@ -67,7 +67,6 @@
 //! assert_eq!(hasher.finalize::<std::sync::Arc<[u8]>>(), digest);
 //! ```
 
-use std::fmt::Write;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -75,6 +74,11 @@ use sha2::Digest;
 
 #[cfg(feature = "serde")]
 mod serde;
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 /// Define the data structures for the hash algorithms.
 macro_rules! define_hash_algorithms {
@@ -210,21 +214,19 @@ impl HashAlgorithm {
     }
 }
 
+/// Displays the algorithm's name, or its legacy name in the alternate form (`{:#}`).
 impl std::fmt::Display for HashAlgorithm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if f.alternate() {
-            f.write_str(self.names().last().expect("algorithm has names"))
+        if f.alternate() || cfg!(feature = "legacy") {
+            f.write_str(self.legacy_name())
         } else {
-            match self {
-                _ if cfg!(feature = "legacy") => f.write_str(self.legacy_name()),
-                _ => f.write_str(self.name()),
-            }
+            f.write_str(self.name())
         }
     }
 }
 
 /// Invalid hash algorithm error.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidAlgorithmError;
 
 impl std::fmt::Display for InvalidAlgorithmError {
@@ -321,7 +323,11 @@ impl<R: std::io::Read> std::io::Read for HashingReader<R> {
     }
 }
 
-/// Hash digest.
+/// Hash digest, tagged with the algorithm that computed it.
+///
+/// The raw digest is stored as `D`, which is `Arc<[u8]>` by default. Computing a digest
+/// needs `D: From<&[u8]>` and parsing one needs `D: From<Vec<u8>>`. `Arc<[u8]>`,
+/// `Box<[u8]>`, and `Vec<u8>` support both.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HashDigest<D = Arc<[u8]>> {
     /// Algorithm used to compute the digest.
@@ -385,19 +391,20 @@ where
     }
 }
 
+/// Displays the digest as `<algorithm>_<hex>`, or in the legacy format with the
+/// deprecated `legacy` feature. Unlike for [`HashAlgorithm`], the alternate form `{:#}`
+/// displays the same. Use [`HashDigest::display_legacy`] for the legacy format.
 impl<D> std::fmt::Display for HashDigest<D>
 where
     D: AsRef<[u8]>,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.algorithm.fmt(f)?;
         if cfg!(feature = "legacy") {
-            f.write_char(':')?;
+            write!(f, "{}:", self.algorithm.legacy_name())?;
         } else {
-            f.write_char('_')?;
+            write!(f, "{}_", self.algorithm.name())?;
         }
-        f.write_str(&self.raw_hex_string())?;
-        Ok(())
+        write_hex(f, self.raw.as_ref())
     }
 }
 
@@ -406,13 +413,14 @@ struct LegacyDisplay<'digest, D>(&'digest HashDigest<D>);
 
 impl<D: AsRef<[u8]>> std::fmt::Display for LegacyDisplay<'_, D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}:{}",
-            self.0.algorithm.legacy_name(),
-            self.0.raw_hex_string()
-        )
+        write!(f, "{}:", self.0.algorithm.legacy_name())?;
+        write_hex(f, self.0.raw.as_ref())
     }
+}
+
+/// Write `bytes` as lowercase hex without allocating.
+fn write_hex(f: &mut std::fmt::Formatter<'_>, bytes: &[u8]) -> std::fmt::Result {
+    bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
 }
 
 impl<D> AsRef<[u8]> for HashDigest<D>
@@ -432,6 +440,9 @@ impl<D: From<Vec<u8>>> FromStr for HashDigest<D> {
             return Err(InvalidDigestError("missing delimiter, expected ':' or '_'"));
         };
         let algorithm = HashAlgorithm::from_str(algorithm)?;
+        if digest.len() != 2 * algorithm.hash_size() {
+            return Err(InvalidDigestError("invalid digest size"));
+        }
         let Ok(raw) = hex::decode(digest) else {
             return Err(InvalidDigestError("digest is not a hex string"));
         };
@@ -446,7 +457,7 @@ impl<D: From<Vec<u8>>> FromStr for HashDigest<D> {
 }
 
 /// Invalid hash digest error.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidDigestError(pub(crate) &'static str);
 
 impl std::fmt::Display for InvalidDigestError {
@@ -561,5 +572,46 @@ mod tests {
             partial.finalize::<std::sync::Arc<[u8]>>(),
             HashAlgorithm::Sha512.hash(b"Hello, World!")
         );
+    }
+
+    /// Verifies that digests and algorithms serialize as their display strings and
+    /// deserialize from both formats.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serde_uses_the_string_formats() {
+        let digest: HashDigest = HashAlgorithm::Sha512_256.hash(b"abc");
+        let json = serde_json::to_string(&digest).expect("digests serialize");
+        assert_eq!(json, format!("\"{digest}\""));
+        assert_eq!(
+            serde_json::from_str::<HashDigest>(&json).expect("digests deserialize"),
+            digest
+        );
+        let legacy = format!("\"{}\"", digest.display_legacy());
+        assert_eq!(
+            serde_json::from_str::<HashDigest>(&legacy).expect("legacy digests deserialize"),
+            digest
+        );
+        assert_eq!(
+            serde_json::from_str::<HashAlgorithm>("\"sha512-256\"").expect("aliases deserialize"),
+            HashAlgorithm::Sha512_256
+        );
+        assert!(serde_json::from_str::<HashDigest>("\"sha256_00\"").is_err());
+    }
+
+    /// Verifies that the alternate form displays the legacy algorithm name.
+    #[test]
+    fn algorithms_display_their_names() {
+        assert_eq!(
+            HashAlgorithm::Sha512_256.to_string(),
+            if cfg!(feature = "legacy") {
+                "sha512-256"
+            } else {
+                "sha512_256"
+            }
+        );
+        assert_eq!(format!("{:#}", HashAlgorithm::Sha512_256), "sha512-256");
+        assert_eq!(format!("{:#}", HashAlgorithm::Sha256), "sha256");
+        let digest: HashDigest = HashAlgorithm::Sha512_256.hash(b"abc");
+        assert_eq!(format!("{digest:#}"), digest.to_string());
     }
 }

@@ -1,16 +1,23 @@
 [package]
 name = "si-crypto-hashes"
 version = "0.1.3"
-description = "This crate provides a reusable functionality for working with typical cryptographic hashes."
+description = "Compute, parse, and display cryptographic hash digests, tagged with their algorithm."
 edition = "2024"
+rust-version = "1.88"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["hash", "digest", "sha256", "sha512", "checksum"]
+categories = ["cryptography"]
 
 [dependencies]
 hex.workspace = true
 serde = { workspace = true, optional = true }
 sha2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [features]
 default = ["serde"]

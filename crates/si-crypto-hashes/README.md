@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The crate supports SHA-256, SHA-512/256, and SHA-512, and `Hasher` and `HashingReader`
-hash streams. The `serde` feature, enabled by default, serializes digests as strings.
+hash streams. The `serde` feature serializes digests as strings.
 The [documentation](https://docs.rs/si-crypto-hashes) describes the string formats.
 
 ## License

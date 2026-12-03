@@ -33,7 +33,7 @@ type-level placeholder.
 
 `return_error!` is a `?`-like macro for a diverging function whose own return type is
 already the bare error/`Report`, e.g., a server loop that only ever exits by failing.
-`ResultExt::assert_ok` unwraps a result, treating an error as a bug in the program rather
+`ResultExt::expect_ok` unwraps a result, treating an error as a bug in the program rather
 than an external failure: it panics, showing the full rendered report, instead of
 propagating.
 
@@ -67,7 +67,7 @@ application's own version through `PrettyPanicOptions`.
 ## Logging
 
 `ResultExt::log_error`/`log_warning`/`log_info` log a report through `tracing` at the
-matching level; `ResultExt::ignore` is `log_error` with the value discarded too. The
+matching level. The
 rendered report becomes the event's message; the error's type name and code (when it has
 one, from the error or from `Report::code`) are attached as separate
 `error.type`/`error.code` fields, along with the caller's file and line, so a structured

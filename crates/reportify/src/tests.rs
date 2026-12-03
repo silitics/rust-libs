@@ -20,7 +20,7 @@ new_whatever_type! {
 #[error("source failed")]
 struct SourceError;
 
-fn bail_example() -> crate::Result<(), TestError> {
+fn bail_example() -> Result<(), Report<TestError>> {
     crate::bail!("something failed");
 }
 
@@ -176,7 +176,7 @@ fn result_ext_field_display_and_field_debug_work_on_both_impls() {
     );
     assert_eq!(report.context().fields()[1].value.to_string(), "5s");
 
-    let already: crate::Result<(), TestError> = Err(Report::whatever("inner"));
+    let already: Result<(), Report<TestError>> = Err(Report::whatever("inner"));
     let report = already
         .field_display("addr", addr)
         .field_debug("timeout", timeout)
@@ -189,19 +189,19 @@ fn result_ext_field_display_and_field_debug_work_on_both_impls() {
 }
 
 #[test]
-fn result_ext_assert_ok_returns_the_value_when_ok() {
+fn result_ext_expect_ok_returns_the_value_when_ok() {
     let result: std::result::Result<i32, SourceError> = Ok(42);
-    assert_eq!(result.assert_ok("value expected"), 42);
+    assert_eq!(result.expect_ok("value expected"), 42);
 
-    let result: crate::Result<i32, TestError> = Ok(42);
-    assert_eq!(result.assert_ok("value expected"), 42);
+    let result: Result<i32, Report<TestError>> = Ok(42);
+    assert_eq!(result.expect_ok("value expected"), 42);
 }
 
 #[test]
-fn result_ext_assert_ok_captures_the_real_caller_location_and_shows_the_report_when_err() {
+fn result_ext_expect_ok_captures_the_real_caller_location_and_shows_the_report_when_err() {
     let result: std::result::Result<(), SourceError> = Err(SourceError);
     let expected_line = line!() + 1;
-    let outcome = catch_unwind(AssertUnwindSafe(|| result.assert_ok("must always succeed")));
+    let outcome = catch_unwind(AssertUnwindSafe(|| result.expect_ok("must always succeed")));
     let panic_report = outcome.expect_err("must panic");
     assert_eq!(panic_report.context().location().file, file!());
     assert_eq!(panic_report.context().location().line, expected_line);
@@ -210,18 +210,18 @@ fn result_ext_assert_ok_captures_the_real_caller_location_and_shows_the_report_w
 }
 
 #[test]
-fn result_ext_on_report_assert_ok_captures_the_real_caller_location_and_shows_the_report() {
+fn result_ext_on_report_expect_ok_captures_the_real_caller_location_and_shows_the_report() {
     let original_line = line!() + 1;
-    let result: crate::Result<(), TestError> = Err(Report::whatever("must not happen"));
+    let result: Result<(), Report<TestError>> = Err(Report::whatever("must not happen"));
     let expected_line = line!() + 1;
-    let outcome = catch_unwind(AssertUnwindSafe(|| result.assert_ok("must always succeed")));
+    let outcome = catch_unwind(AssertUnwindSafe(|| result.expect_ok("must always succeed")));
     let panic_report = outcome.expect_err("must panic");
     assert_eq!(panic_report.context().location().file, file!());
     assert_eq!(panic_report.context().location().line, expected_line);
     assert!(format!("{panic_report}").contains("must always succeed"));
     assert!(format!("{panic_report}").contains("must not happen"));
     // The rendered text embedded in `panic_report`'s message must show two distinct
-    // locations: where the original report was created, and where `assert_ok` itself
+    // locations: where the original report was created, and where `expect_ok` itself
     // was called (i.e., where the invariant was assumed) - not just the latter, which
     // `panic_report.context().location()` above already captures via a different route
     // (`#[track_caller]` on `panic_any` itself, unrelated to escalating the report).
@@ -235,7 +235,7 @@ fn result_ext_on_report_assert_ok_captures_the_real_caller_location_and_shows_th
 // be set once for the whole test binary, so a test relying on it would be dependent on
 // whichever test happens to set it first.
 #[test]
-fn assert_ok_panic_includes_report_to_suggestion_and_fields_as_a_footer() {
+fn expect_ok_panic_includes_report_to_suggestion_and_fields_as_a_footer() {
     let report = Report::<TestError>::whatever("must not happen");
     let rendered = format!("{report:?}");
     let options = crate::PrettyPanicOptions::new()
@@ -249,10 +249,10 @@ fn assert_ok_panic_includes_report_to_suggestion_and_fields_as_a_footer() {
 }
 
 #[test]
-fn result_ext_assert_ok_evaluates_invariant_lazily() {
+fn result_ext_expect_ok_evaluates_invariant_lazily() {
     let evaluated = std::cell::Cell::new(false);
-    let result: crate::Result<i32, TestError> = Ok(42);
-    let value = result.assert_ok(|| {
+    let result: Result<i32, Report<TestError>> = Ok(42);
+    let value = result.expect_ok(|| {
         evaluated.set(true);
         "should not run"
     });
@@ -262,7 +262,7 @@ fn result_ext_assert_ok_evaluates_invariant_lazily() {
 
 #[test]
 fn result_ext_on_report_escalate_captures_the_real_caller_location() {
-    let result: crate::Result<(), TestError> = Err(Report::whatever("inner"));
+    let result: Result<(), Report<TestError>> = Err(Report::whatever("inner"));
     let expected_line = line!() + 1;
     let report = result.escalate(OtherError(())).expect_err("must fail");
     assert_eq!(report.context().location().file, file!());
@@ -271,7 +271,7 @@ fn result_ext_on_report_escalate_captures_the_real_caller_location() {
 
 #[test]
 fn result_ext_on_report_whatever_captures_the_real_caller_location() {
-    let result: crate::Result<(), TestError> = Err(Report::whatever("inner"));
+    let result: Result<(), Report<TestError>> = Err(Report::whatever("inner"));
     let expected_line = line!() + 1;
     let result = result.whatever::<OtherError>("wrapped");
     let report = result.expect_err("must fail");
@@ -284,7 +284,7 @@ fn result_ext_on_report_message_captures_the_real_caller_location() {
     // Unlike the bare-`E` case above, `.message()` on an already-existing `Report` does
     // not move `context().location()` (that stays at the report's original creation
     // site); it only adds a new annotation, which has its own location.
-    let result: crate::Result<(), TestError> = Err(Report::whatever("inner"));
+    let result: Result<(), Report<TestError>> = Err(Report::whatever("inner"));
     let expected_line = line!() + 1;
     let report = result.message("more context").expect_err("must fail");
     let annotation = report
@@ -841,7 +841,7 @@ impl crate::Error for CodedError {
 #[test]
 fn log_error_attaches_structured_type_and_code_fields() {
     let subscriber = RecordingSubscriber::default();
-    let result: crate::Result<(), TestError> = Err(Report::whatever("boom"));
+    let result: Result<(), Report<TestError>> = Err(Report::whatever("boom"));
     tracing::subscriber::with_default(subscriber.clone(), || {
         let _ = result.log_error();
     });
@@ -854,7 +854,7 @@ fn log_error_attaches_structured_type_and_code_fields() {
     assert_eq!(subscriber.field("error.code"), None);
 
     let subscriber = RecordingSubscriber::default();
-    let result: crate::Result<(), CodedError> = Err(CodedError.report());
+    let result: Result<(), Report<CodedError>> = Err(CodedError.report());
     tracing::subscriber::with_default(subscriber.clone(), || {
         let _ = result.log_error();
     });
@@ -870,7 +870,7 @@ fn log_error_attaches_structured_type_and_code_fields() {
     );
 
     let subscriber = RecordingSubscriber::default();
-    let result: crate::Result<(), std::io::Error> =
+    let result: Result<(), Report<std::io::Error>> =
         Err(std::io::Error::other("boom").report().code("E_IO"));
     let line = line!() + 2;
     tracing::subscriber::with_default(subscriber.clone(), || {

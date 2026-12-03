@@ -14,6 +14,10 @@
   showing the whole report.
 - Bare errors no longer convert into `ErasedReport` implicitly. Use
   `ErasedReport::new`.
+- `ResultExt::assert_ok` is now `ResultExt::expect_ok`, as it behaves like `expect`.
+- `ResultExt::ignore` is gone, as its name hid that it logs an error. Use
+  `let _ = result.log_error();`.
+- The `Result` alias is gone. Use `Result<T, Report<E>>`.
 - `SourceLocation::file` is a `Cow<'static, str>`, so capturing a location no longer
   allocates.
 - Exported reports have the new fields `headline`, `sources`, `sources_truncated`, and
@@ -66,7 +70,7 @@
 - `catch_unwind` resolves backtrace symbols only for panics it catches and captures
   backtraces only if they are enabled, instead of resolving a backtrace for every panic
   in the process.
-- `ResultExt::assert_ok` panics with a `String` payload, so other panic hooks and
+- `ResultExt::expect_ok` panics with a `String` payload, so other panic hooks and
   consumers of panic payloads can read the message.
 - The panic hook no longer panics when stderr is closed or during thread-local
   destruction.

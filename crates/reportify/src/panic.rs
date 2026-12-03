@@ -50,7 +50,7 @@ thread_local! {
 
 thread_local! {
     /// Text of a panic whose message is already a fully rendered report, e.g., from
-    /// [`ResultExt::assert_ok`](crate::ResultExt::assert_ok). The installed hook prints
+    /// [`ResultExt::expect_ok`](crate::ResultExt::expect_ok). The installed hook prints
     /// such a panic's message directly instead of handing it to the default hook, which
     /// would otherwise wrap it in its own "thread panicked at" banner and, with
     /// `RUST_BACKTRACE` set, a second, raw, unfiltered backtrace right below the one
@@ -169,7 +169,7 @@ fn render_uncaught_panic(
 /// whatever report triggered the panic: they describe the panicking *process* as a whole
 /// (its version, where to report bugs), not that specific report, and attaching them to
 /// it would misleadingly suggest otherwise, e.g., on
-/// [`ResultExt::assert_ok`](crate::ResultExt::assert_ok)'s report, which already has its
+/// [`ResultExt::expect_ok`](crate::ResultExt::expect_ok)'s report, which already has its
 /// own, more specific cause chain.
 pub(crate) fn append_pretty_panic_footer(
     mut rendered: String,
@@ -205,7 +205,7 @@ fn style_footer_suggestion(text: &str) -> String {
 /// [`install_pretty_panic_hook_with`]), if any were configured, as a plain-text footer
 /// after `rendered`. A no-op if pretty panic printing was never installed. Used to give a
 /// panic built from an already-existing [`Report`] (e.g.
-/// [`ResultExt::assert_ok`](crate::ResultExt::assert_ok)) the same footer an ordinary
+/// [`ResultExt::expect_ok`](crate::ResultExt::expect_ok)) the same footer an ordinary
 /// uncaught panic gets under [`install_pretty_panic_hook`].
 pub(crate) fn decorate_with_pretty_panic_options(rendered: String) -> String {
     match PRETTY_PRINT.get() {

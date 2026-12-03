@@ -245,6 +245,3 @@ pub use panic::{
 };
 pub use report::Report;
 pub use value::{Field, Value, Visibility};
-
-/// A result whose error is a [`Report`].
-pub type Result<T, E> = std::result::Result<T, Report<E>>;

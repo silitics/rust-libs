@@ -10,6 +10,9 @@ use std::fmt::{Debug, Display};
 /// `Box<dyn std::error::Error + Send + Sync>`. Implement it directly for
 /// types that are not [`std::error::Error`]s but should still be reportable (e.g., simple
 /// marker types created with [`new_whatever_type!`](crate::new_whatever_type)).
+///
+/// It shares its name with [`std::error::Error`], so a glob import of `reportify::*`
+/// shadows the standard trait. Import the items you need by name instead.
 pub trait Error: 'static + Send + Sync + Debug {
     /// A freeform description of this error.
     ///

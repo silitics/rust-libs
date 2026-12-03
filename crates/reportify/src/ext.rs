@@ -157,9 +157,6 @@ pub trait ResultExt<T, Err: Error> {
     /// See [`ResultExt::log_error`] for exactly which fields are attached.
     fn log_info(self) -> Option<T>;
 
-    /// Log the report at error level, if any, and discard the value.
-    fn ignore(self);
-
     /// Unwrap the value, treating an error as a bug in the program rather than an
     /// external failure.
     ///
@@ -180,7 +177,7 @@ pub trait ResultExt<T, Err: Error> {
     /// banner and (with `RUST_BACKTRACE` set) its separate, unfiltered backtrace, which
     /// would otherwise show up redundantly right next to the ones already inside the
     /// rendered report.
-    fn assert_ok(self, invariant: impl IntoMessage) -> T;
+    fn expect_ok(self, invariant: impl IntoMessage) -> T;
 }
 
 impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
@@ -281,17 +278,12 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn ignore(self) {
-        self.report().ignore();
-    }
-
-    #[track_caller]
-    fn assert_ok(self, invariant: impl IntoMessage) -> T {
-        self.report().assert_ok(invariant)
+    fn expect_ok(self, invariant: impl IntoMessage) -> T {
+        self.report().expect_ok(invariant)
     }
 }
 
-/// Marker error escalated into by [`ResultExt::assert_ok`], so the resulting panic
+/// Marker error escalated into by [`ResultExt::expect_ok`], so the resulting panic
 /// carries the assert call's own location and backtrace, with the original report kept
 /// as its cause.
 struct InvariantViolation;
@@ -439,12 +431,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     }
 
     #[track_caller]
-    fn ignore(self) {
-        let _ = self.log_error();
-    }
-
-    #[track_caller]
-    fn assert_ok(self, invariant: impl IntoMessage) -> T {
+    fn expect_ok(self, invariant: impl IntoMessage) -> T {
         match self {
             Ok(value) => value,
             Err(report) => {

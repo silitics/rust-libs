@@ -171,9 +171,43 @@
 //!   [`render::ColorMode::AutoStderr`] behave like [`render::ColorMode::Never`].
 //! - `spantrace` (enabled by default) captures a `tracing-error` span trace alongside the
 //!   backtrace, so a report also shows which `tracing` spans were active when it was
-//!   created.
+//!   created. Span traces stay empty unless the application's subscriber includes
+//!   `tracing_error::ErrorLayer`.
 //! - `serde` derives `Serialize` for [`export::ExportedReport`] and the other exported
 //!   types, for shipping structured logs.
+//!
+//! Features are additive across a build. Libraries should depend on `reportify` with
+//! `default-features = false` and enable only what they need, so that applications
+//! decide whether to pay for backtraces, span traces, and colors.
+//!
+//! # Standard Errors
+//!
+//! [`Report<E>`] does not implement [`std::error::Error`], so that `?` can convert any
+//! standard error into a report. Where an API expects a standard error, erase the report:
+//! [`ErasedReport`] implements [`std::error::Error`], with the report's cause as its
+//! [`source`](std::error::Error::source), and reports convert into
+//! `Box<dyn std::error::Error + Send + Sync>`. Nothing is lost: downcast the box back to
+//! an [`ErasedReport`] and use [`ErasedReport::downcast_error`] to reach the typed error.
+//!
+//! ```
+//! use std::error::Error as _;
+//!
+//! use reportify::{ErasedReport, Report, ResultExt, new_whatever_type};
+//!
+//! new_whatever_type! { ReadError }
+//!
+//! fn read() -> Result<Vec<u8>, Report<ReadError>> {
+//!     std::fs::read("/nonexistent").whatever("unable to read data")
+//! }
+//!
+//! let error = std::io::Error::other(read().unwrap_err());
+//! let report = error
+//!     .get_ref()
+//!     .and_then(|inner| inner.downcast_ref::<ErasedReport>())
+//!     .unwrap();
+//! assert_eq!(report.to_string(), "unable to read data");
+//! assert!(report.source().is_some());
+//! ```
 
 mod annotation;
 mod backtrace;

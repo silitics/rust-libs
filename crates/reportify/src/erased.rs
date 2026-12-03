@@ -2,10 +2,12 @@
 //! [`Context`](crate::Context).
 
 use std::any::Any;
+use std::error::Error as StdError;
 use std::fmt::{Debug, Display};
 
 use crate::context::Context;
 use crate::error::Error;
+use crate::render::{self, RenderOptions};
 use crate::report::Report;
 
 /// Object-safe view of a [`Report<E>`] that hides the concrete error type `E`.
@@ -15,7 +17,7 @@ use crate::report::Report;
 /// any of them. Downcasting back to a concrete error, via [`ErasedReport::error_any`], is
 /// an escape hatch for the rare case where a caller wants to inspect a specific one,
 /// e.g., checking whether it was a caught panic, not the primary way of consuming them.
-trait AnyReport: Send {
+trait AnyReport: Send + Sync {
     fn error_type_name(&self) -> &'static str;
     fn error_message(&self) -> Option<&dyn Display>;
     fn error_code(&self) -> Option<&'static str>;
@@ -52,6 +54,15 @@ pub struct ErasedReport {
 }
 
 impl ErasedReport {
+    /// Capture a report for `error` and erase its type.
+    ///
+    /// Shorthand for `Report::new(error).into()`.
+    #[track_caller]
+    #[must_use]
+    pub fn new<E: Error>(error: E) -> Self {
+        Report::new(error).into()
+    }
+
     /// Type name of the erased error.
     #[must_use]
     pub fn error_type_name(&self) -> &'static str {
@@ -93,11 +104,41 @@ impl ErasedReport {
     }
 }
 
-impl Debug for ErasedReport {
+impl Display for ErasedReport {
+    /// Display the report's headline, the line a rendered report starts with.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ErasedReport")
-            .field("error_type", &self.error_type_name())
-            .finish_non_exhaustive()
+        match crate::annotation::headline(self.context().annotations()) {
+            Some(headline) => f.write_str(headline),
+            None => match self.error_message() {
+                Some(message) => message.fmt(f),
+                None => f.write_str(self.error_type_name()),
+            },
+        }
+    }
+}
+
+impl Debug for ErasedReport {
+    /// Render the report with full detail, like [`Report`]'s [`Debug`] implementation.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&render::render(
+            self.error_type_name(),
+            self.error_message(),
+            self.error_code(),
+            self.context(),
+            RenderOptions::default().verbose(),
+        ))
+    }
+}
+
+/// An erased report is a standard error, so it can go where an API expects one.
+///
+/// Its [`source`](StdError::source) is the report's cause. Factors are not sources;
+/// they appear when the report is rendered, e.g., through [`Debug`].
+impl StdError for ErasedReport {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.context()
+            .cause()
+            .map(|cause| cause as &(dyn StdError + 'static))
     }
 }
 
@@ -109,10 +150,20 @@ impl<E: Error> From<Report<E>> for ErasedReport {
     }
 }
 
-impl<E: Error> From<E> for ErasedReport {
-    /// Wrap a bare error as a freshly captured [`Report`], then erase it.
-    #[track_caller]
-    fn from(error: E) -> Self {
-        Report::new(error).into()
+impl<E: Error> From<Report<E>> for Box<dyn StdError + Send + Sync> {
+    fn from(report: Report<E>) -> Self {
+        Box::new(ErasedReport::from(report))
+    }
+}
+
+impl<E: Error> From<Report<E>> for Box<dyn StdError + Send> {
+    fn from(report: Report<E>) -> Self {
+        Box::new(ErasedReport::from(report))
+    }
+}
+
+impl<E: Error> From<Report<E>> for Box<dyn StdError> {
+    fn from(report: Report<E>) -> Self {
+        Box::new(ErasedReport::from(report))
     }
 }

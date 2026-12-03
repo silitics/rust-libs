@@ -5,10 +5,12 @@ use std::fmt::{Debug, Display};
 
 /// Abstraction for types that can be carried by a [`Report`](crate::Report).
 ///
-/// Implemented automatically for any [`std::error::Error`]. Implement it directly for
+/// Implemented automatically for any [`std::error::Error`] that is `Send` and `Sync`.
+/// Requiring both lets reports cross threads and convert into
+/// `Box<dyn std::error::Error + Send + Sync>`. Implement it directly for
 /// types that are not [`std::error::Error`]s but should still be reportable (e.g., simple
 /// marker types created with [`new_whatever_type!`](crate::new_whatever_type)).
-pub trait Error: 'static + Send + Debug {
+pub trait Error: 'static + Send + Sync + Debug {
     /// A freeform description of this error.
     ///
     /// Returning `None` is expected and normal: a report's message usually comes from an
@@ -30,7 +32,7 @@ pub trait Error: 'static + Send + Debug {
 
 impl<E> Error for E
 where
-    E: StdError + Send + 'static,
+    E: StdError + Send + Sync + 'static,
 {
     fn message(&self) -> Option<&dyn Display> {
         Some(self)

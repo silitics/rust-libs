@@ -14,7 +14,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display};
 use std::panic::{PanicHookInfo, UnwindSafe};
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 #[cfg(feature = "spantrace")]
 use tracing_error::SpanTrace;
@@ -257,7 +257,7 @@ fn ensure_hook_installed() {
 ///
 /// Keeps the raw payload, not just an extracted message, so callers can still tell a
 /// genuine bug apart from a deliberate, non-error use of `resume_unwind` as a
-/// cancellation signal. Downcast [`Panicked::payload`] to check, and
+/// cancellation signal. Check [`Panicked::payload_is`], and
 /// [`Panicked::resume_unwind`] to let it keep propagating rather than treating it as an
 /// error.
 ///
@@ -265,19 +265,32 @@ fn ensure_hook_installed() {
 /// general): the extracted panic message is attached to the report as an annotation by
 /// [`catch_unwind`], not baked into this type.
 pub struct Panicked {
-    payload: Box<dyn Any + Send>,
+    // Panic payloads are only `Send`. The mutex makes `Panicked` `Sync`, as reportify
+    // requires of all errors.
+    payload: Mutex<Box<dyn Any + Send>>,
 }
 
 impl Panicked {
+    /// Whether the raw panic payload is of type `T`.
+    #[must_use]
+    pub fn payload_is<T: Any>(&self) -> bool {
+        self.payload
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is::<T>()
+    }
+
     /// The raw panic payload.
     #[must_use]
-    pub fn payload(&self) -> &(dyn Any + Send) {
-        &*self.payload
+    pub fn into_payload(self) -> Box<dyn Any + Send> {
+        self.payload
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Resume unwinding with the original payload, rather than treating this as an error.
     pub fn resume_unwind(self) -> ! {
-        std::panic::resume_unwind(self.payload)
+        std::panic::resume_unwind(self.into_payload())
     }
 }
 
@@ -406,7 +419,9 @@ where
             );
             let report = match capture {
                 Some(capture) => Report::from_capture(
-                    Panicked { payload },
+                    Panicked {
+                        payload: Mutex::new(payload),
+                    },
                     capture.location.unwrap_or_else(SourceLocation::caller),
                     capture.backtrace,
                     #[cfg(feature = "spantrace")]
@@ -414,7 +429,9 @@ where
                 ),
                 // Should not normally happen (our hook is always installed above), but
                 // fall back to a fresh capture rather than panicking ourselves.
-                None => Report::new(Panicked { payload }),
+                None => Report::new(Panicked {
+                    payload: Mutex::new(payload),
+                }),
             };
             Err(report.message(message))
         }

@@ -3,8 +3,8 @@ use std::panic::AssertUnwindSafe;
 use crate::export::ExportOptions;
 use crate::render::{ColorMode, RenderOptions, WrapMode};
 use crate::{
-    ErrorExt, Report, ResultExt, Value, Visibility, catch_unwind, install_pretty_panic_hook,
-    new_whatever_type,
+    ErasedReport, ErrorExt, Report, ResultExt, Value, Visibility, catch_unwind,
+    install_pretty_panic_hook, new_whatever_type,
 };
 
 new_whatever_type! {
@@ -487,13 +487,7 @@ fn catch_unwind_preserves_raw_payload_for_downcast_and_resume() {
         std::panic::panic_any(CancellationSignal);
     }));
     let report = result.expect_err("closure must have panicked");
-    assert!(
-        report
-            .error()
-            .payload()
-            .downcast_ref::<CancellationSignal>()
-            .is_some()
-    );
+    assert!(report.error().payload_is::<CancellationSignal>());
 
     let resumed = std::panic::catch_unwind(AssertUnwindSafe(|| {
         report.into_error().resume_unwind();
@@ -875,4 +869,32 @@ fn log_error_attaches_structured_type_and_code_fields() {
         subscriber.field("error.code").as_deref(),
         Some("E_RATE_LIMIT")
     );
+}
+
+#[test]
+fn erased_reports_are_std_errors_with_the_cause_chain_as_sources() {
+    let report = Err::<(), _>(std::io::Error::other("disk on fire"))
+        .whatever::<TestError>("unable to read file")
+        .whatever::<OtherError>("unable to load configuration")
+        .expect_err("reading fails");
+    let error: Box<dyn std::error::Error + Send + Sync> = report.into();
+    assert_eq!(error.to_string(), "unable to load configuration");
+    let cause = error.source().expect("the report has a cause");
+    assert_eq!(cause.to_string(), "unable to read file");
+    let root = cause.source().expect("the cause has a cause");
+    assert_eq!(root.to_string(), "disk on fire");
+    assert!(root.source().is_none());
+
+    let erased = error
+        .downcast_ref::<ErasedReport>()
+        .expect("the box holds an erased report");
+    assert!(erased.downcast_error::<OtherError>().is_some());
+    assert!(format!("{error:?}").contains("disk on fire"));
+}
+
+#[test]
+fn reports_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Report<TestError>>();
+    assert_send_sync::<ErasedReport>();
 }

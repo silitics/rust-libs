@@ -1,0 +1,32 @@
+[package]
+name = "anyver-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Not part of the main workspace, as fuzzing needs a nightly toolchain and libFuzzer.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.anyver]
+path = ".."
+
+[[bin]]
+name = "fuzz_version"
+path = "fuzz_targets/fuzz_version.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_requirement"
+path = "fuzz_targets/fuzz_requirement.rs"
+test = false
+doc = false
+bench = false

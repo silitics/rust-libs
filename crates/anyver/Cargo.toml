@@ -1,7 +1,7 @@
 [package]
 name = "anyver"
 version = "0.3.0"
-description = "Scheme-agnostic version parsing and requirement matching, covering SemVer, CalVer, serial, and date-based version schemes without assuming any of them up front."
+description = "Parse versions of any scheme, such as SemVer and CalVer, compare them, and match them against requirements."
 edition = "2024"
 rust-version = "1.85"
 authors.workspace = true

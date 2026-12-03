@@ -1,7 +1,7 @@
 //! CLI arguments for [`clap`] (version 4).
 //!
-//! Flatten [`LoggingArgs`] into an application's arguments and apply them to the
-//! [`Initializer`](crate::Initializer):
+//! Flatten [`LoggingArgs`] into an application's arguments and pass them to the
+//! [`Initializer`]:
 //!
 //! ```rust
 //! use clap::Parser;
@@ -15,15 +15,18 @@
 //!
 //! let args = AppArgs::parse();
 //!
-//! si_observability::Initializer::new("APP").apply(&args.logging).init();
+//! si_observability::Initializer::new("APP")
+//!     .logging_args(&args.logging)
+//!     .init();
 //! ```
 //!
-//! Adding arguments with the prefix `--log-` is a non-breaking change.
+//! `--log-level` and `--log-format` take precedence over the `APP_LOG` and
+//! `APP_LOG_FORMAT` environment variables. Adding arguments with the prefix `--log-` is a
+//! non-breaking change.
 
 use tracing::level_filters::LevelFilter;
 
-use crate::sealed::ConfigurationSealed;
-use crate::{Configuration, StderrLogFormat};
+use crate::{Initializer, LogFormat};
 
 /// Logging CLI arguments.
 #[derive(Debug, Clone, clap::Parser)]
@@ -36,26 +39,26 @@ pub struct LoggingArgs {
     log_level: Option<LogLevelArg>,
 }
 
-impl ConfigurationSealed for LoggingArgs {}
-
-impl Configuration for LoggingArgs {
-    fn apply_to(&self, initializer: &mut crate::Initializer) {
-        if let Some(log_format) = &self.log_format {
-            initializer.stderr_logging_format = Some(match log_format {
-                LogFormatArg::Compact => StderrLogFormat::Compact,
-                LogFormatArg::Full => StderrLogFormat::Full,
+impl Initializer {
+    /// Configure logging to stderr from command line arguments.
+    pub fn logging_args(mut self, args: &LoggingArgs) -> Self {
+        if let Some(log_format) = &args.log_format {
+            self = self.stderr_format(match log_format {
+                LogFormatArg::Compact => LogFormat::Compact,
+                LogFormatArg::Full => LogFormat::Full,
             });
         }
-        if let Some(log_level) = &self.log_level {
-            initializer.stderr_default_level = match log_level {
+        if let Some(log_level) = &args.log_level {
+            self = self.stderr_level(match log_level {
                 LogLevelArg::Off => LevelFilter::OFF,
                 LogLevelArg::Error => LevelFilter::ERROR,
                 LogLevelArg::Warn => LevelFilter::WARN,
                 LogLevelArg::Info => LevelFilter::INFO,
                 LogLevelArg::Debug => LevelFilter::DEBUG,
                 LogLevelArg::Trace => LevelFilter::TRACE,
-            };
+            });
         }
+        self
     }
 }
 

@@ -34,7 +34,7 @@ fn main() {
     let args = AppArgs::parse();
 
     let _guard = si_observability::Initializer::new("APP")
-        .apply(&args.logging)
+        .logging_args(&args.logging)
         .init();
 
     tracing::info!("Hello, World!");

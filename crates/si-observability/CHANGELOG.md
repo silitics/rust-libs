@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0
+
+### Breaking Changes
+
+- The `Configuration` trait and `Initializer::apply` are gone. Pass `clap` arguments
+  with `Initializer::logging_args`.
+- `--log-level` overrides the `APP_LOG` environment variable. Previously, it only set
+  the level for when `APP_LOG` was not set.
+- Builder methods drop the `with_` prefix: `Initializer::stderr_writer` and
+  `Initializer::stderr_default_level`.
+- The `span-traces` feature is `spantrace`, like the feature of `reportify`.
+- An unsupported `APP_LOG_FORMAT` is logged as a warning, and OTLP exporters that
+  cannot be created or flushed are logged as errors and warnings, through `tracing`
+  instead of being printed to stderr directly.
+
+### Features
+
+- `Initializer::stderr_level` sets the stderr level regardless of `APP_LOG`.
+- `Initializer::strict_otlp` makes initialization fail if a requested OTLP exporter
+  cannot be created.
+- `Initializer::stderr_format` and `LogFormat` set the stderr format regardless of
+  `APP_LOG_FORMAT`.
+
 ## 0.1.5
 
 ### Features

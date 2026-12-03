@@ -59,7 +59,8 @@ impl Context {
         &self.location
     }
 
-    /// Captured backtrace, if backtraces are enabled (`RUST_BACKTRACE=1`).
+    /// Captured backtrace, if backtraces are enabled (`RUST_LIB_BACKTRACE=1`, or else
+    /// `RUST_BACKTRACE=1`).
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
         &self.backtrace

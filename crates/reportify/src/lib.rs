@@ -100,10 +100,12 @@
 //!
 //! # Rendering
 //!
-//! `Display` (`{report}`) and `Debug` (`{report:?}`) render a report as a tree, causes
-//! and factors nested under arrows, the way [`Report::escalate`] and
-//! [`Report::with_factor`]/[`Report::with_factors`] built them. `Debug` additionally
-//! shows captured backtraces and span traces.
+//! `Debug` (`{report:?}`) renders a report as a tree, causes and factors nested under
+//! arrows, the way [`Report::escalate`] and
+//! [`Report::with_factor`]/[`Report::with_factors`] built them, with the sources of
+//! wrapped standard errors and any captured backtraces and span traces. `Display` shows
+//! only the headline (`{report}`), or the tree without colors (`{report:#}`), so its
+//! output never depends on the terminal.
 //!
 //! [`Report::render`] takes explicit [`render::RenderOptions`] for anything else: plain
 //! ASCII instead of Unicode box-drawing, forced or disabled color, or a compact view
@@ -182,8 +184,11 @@
 //!
 //! # Standard Errors
 //!
-//! [`Report<E>`] does not implement [`std::error::Error`], so that `?` can convert any
-//! standard error into a report. Where an API expects a standard error, erase the report:
+//! [`Report<E>`] does not implement [`std::error::Error`]. If it did, a blanket
+//! conversion between reports and standard errors would conflict with the conversions
+//! reportify provides; convert standard errors into reports explicitly, e.g., with
+//! [`ResultExt::whatever`] or [`ResultExt::report`]. Where an API expects a standard
+//! error, erase the report:
 //! [`ErasedReport`] implements [`std::error::Error`], with the report's cause as its
 //! [`source`](std::error::Error::source), and reports convert into
 //! `Box<dyn std::error::Error + Send + Sync>`. Nothing is lost: downcast the box back to

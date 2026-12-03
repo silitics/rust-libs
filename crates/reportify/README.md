@@ -73,7 +73,9 @@ subscriber can filter or group on them without parsing the message text.
 
 ## Rendering
 
-`Display`/`Debug` render a report as a tree, causes and factors nested under arrows.
+`Debug` renders a report as a tree, causes and factors nested under arrows, with the
+sources of wrapped standard errors. `Display` shows only the headline, or with `{:#}`
+the tree without colors, so its output never depends on the terminal.
 `Report::render` takes explicit `render::RenderOptions` for plain ASCII instead of
 Unicode box-drawing, forced or disabled color, or a compact view without locations.
 `Report::print`/`Report::eprint` render and print directly to stdout/stderr, correcting

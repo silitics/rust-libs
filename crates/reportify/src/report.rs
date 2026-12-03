@@ -76,8 +76,8 @@ impl<E: Error> Report<E> {
 
     /// Create a new report using a [`Whatever`] error, with an explicit description.
     ///
-    /// There is no way to construct a `Whatever` report without a description. See
-    /// [`Whatever`].
+    /// The description is required, as a `Whatever` error carries no message of its
+    /// own. See [`Whatever`].
     #[track_caller]
     #[must_use]
     pub fn whatever(description: impl IntoMessage) -> Self
@@ -254,22 +254,16 @@ impl<E: Error> Report<E> {
     /// ```
     #[must_use]
     pub fn export_with(&self, options: ExportOptions) -> ExportedReport {
-        crate::export::build(
-            self.inner.error.type_name(),
-            self.inner.error.message().map(ToString::to_string),
-            self.inner.error.code(),
-            &self.inner.context,
-            options,
-        )
+        crate::export::build(self, options)
     }
 
     /// Render this report as text, with explicit control over charset, color, and detail.
     ///
-    /// `Display` (`{report}`) is equivalent to `render(RenderOptions::default())`;
-    /// `Debug` (`{report:?}`) is equivalent to
+    /// `Display` shows only the headline (`{report}`), or the whole report without colors
+    /// (`{report:#}`). `Debug` (`{report:?}`) is equivalent to
     /// `render(RenderOptions::default().verbose())`, which additionally includes captured
-    /// backtraces and span traces. Both check stderr for terminal color support by
-    /// default; see [`render::ColorMode`].
+    /// backtraces and span traces, and checks stderr for terminal color support; see
+    /// [`render::ColorMode`].
     ///
     /// ```
     /// use reportify::render::RenderOptions;
@@ -283,13 +277,7 @@ impl<E: Error> Report<E> {
     /// ```
     #[must_use]
     pub fn render(&self, options: render::RenderOptions) -> String {
-        render::render(
-            self.inner.error.type_name(),
-            self.inner.error.message(),
-            self.inner.error.code(),
-            &self.inner.context,
-            options,
-        )
+        render::render(self, options)
     }
 
     /// Render and print this report to stdout, followed by a newline.
@@ -345,8 +333,12 @@ impl<E: Error> Report<E> {
 }
 
 impl<E: Error> Display for Report<E> {
+    /// Display the report's headline, or with `{:#}`, the whole report without colors.
+    ///
+    /// Neither depends on the terminal, so the output is the same wherever it goes, e.g.,
+    /// into a log file or an HTTP response.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.render(render::RenderOptions::default()))
+        render::display(self, f)
     }
 }
 

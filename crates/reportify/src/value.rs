@@ -137,7 +137,9 @@ impl From<PathBuf> for Value {
 }
 
 /// Structured field attached to a report.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its [`Debug`] output redacts sensitive and secret values, like rendering does.
+#[derive(Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Field {
@@ -147,6 +149,19 @@ pub struct Field {
     pub value: Value,
     /// Field visibility.
     pub visibility: Visibility,
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("Field");
+        debug.field("key", &self.key);
+        if self.visibility == Visibility::Public {
+            debug.field("value", &self.value);
+        } else {
+            debug.field("value", &format_args!("<redacted:{}>", self.visibility));
+        }
+        debug.field("visibility", &self.visibility).finish()
+    }
 }
 
 impl Field {

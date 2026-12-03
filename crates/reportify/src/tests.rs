@@ -344,7 +344,7 @@ fn export_mirrors_cause() {
     let exported = report.export();
     let cause = exported.cause.expect("must have a cause");
     assert_eq!(cause.error_type, std::any::type_name::<TestError>());
-    assert_eq!(cause.error_message.as_deref(), Some("inner failure"));
+    assert_eq!(cause.headline, "inner failure");
 }
 
 #[test]
@@ -357,19 +357,18 @@ fn export_mirrors_factors() {
         exported.factors[0].error_type,
         std::any::type_name::<TestError>()
     );
-    assert_eq!(exported.factors[0].error_message.as_deref(), Some("factor"));
+    assert_eq!(exported.factors[0].headline, "factor");
 }
 
 #[test]
-fn export_error_message_falls_back_to_message_annotation() {
+fn export_headline_comes_from_the_message_annotation() {
     // `Whatever` types never carry their own message (see
-    // `whatever_type_never_carries_its_own_message`), so `error_message` must come from
-    // the narrative instead, matching what `Display` renders.
+    // `whatever_type_never_carries_its_own_message`), so the headline must come from the
+    // narrative instead, matching what `Display` shows.
     let report = Report::<TestError>::whatever("something failed");
-    assert_eq!(
-        report.export().error_message.as_deref(),
-        Some("something failed")
-    );
+    let exported = report.export();
+    assert_eq!(exported.headline, "something failed");
+    assert_eq!(exported.error_message, None);
 }
 
 #[cfg(feature = "backtrace")]
@@ -408,7 +407,7 @@ fn export_excludes_spantrace_by_default_includes_when_requested() {
 fn serde_export_is_stable_json() {
     let report = Report::<TestError>::whatever("failed").field("attempt", 2_u32);
     let json = serde_json::to_value(report.export()).expect("report export must serialize");
-    assert_eq!(json["errorMessage"], "failed");
+    assert_eq!(json["headline"], "failed");
     assert_eq!(json["fields"][0]["key"], "attempt");
 }
 
@@ -518,7 +517,7 @@ fn install_pretty_panic_hook_does_not_disturb_catch_unwind() {
 #[test]
 fn render_shows_every_message_not_just_the_headline() {
     let report = Report::<TestError>::whatever("first message").message("second message");
-    let text = format!("{report}");
+    let text = format!("{report:#}");
     assert!(text.contains("first message"));
     assert!(text.contains("second message"));
 }
@@ -897,4 +896,82 @@ fn reports_are_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Report<TestError>>();
     assert_send_sync::<ErasedReport>();
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("request failed")]
+struct RequestError(#[source] std::io::Error);
+
+#[test]
+fn messages_keep_the_error_message_visible() {
+    let report = Err::<(), _>(std::io::Error::other("disk on fire"))
+        .message("unable to read configuration")
+        .expect_err("reading fails");
+    let text = report.render(RenderOptions::new().color(ColorMode::Never));
+    assert!(text.starts_with("unable to read configuration"), "{text}");
+    assert!(text.contains("disk on fire"), "{text}");
+    let exported = report.export();
+    assert_eq!(exported.headline, "unable to read configuration");
+    assert_eq!(exported.error_message.as_deref(), Some("disk on fire"));
+}
+
+#[test]
+fn sources_of_standard_errors_are_rendered_exported_and_exposed() {
+    let report = Report::new(RequestError(std::io::Error::other("connection reset")));
+    let text = format!("{report:#}");
+    assert!(text.contains("source: connection reset"), "{text}");
+    assert_eq!(report.export().sources, ["connection reset"]);
+    let erased = ErasedReport::from(report);
+    let source = std::error::Error::source(&erased).expect("the error has a source");
+    assert_eq!(source.to_string(), "connection reset");
+}
+
+#[test]
+fn erased_reports_inside_standard_errors_are_rendered_in_full() {
+    let inner = Report::<TestError>::whatever("inner failure").field("attempt", 3_u32);
+    let io_error = std::io::Error::other(inner);
+    let report = Err::<(), _>(io_error)
+        .whatever::<OtherError>("outer failure")
+        .expect_err("the operation fails");
+    let text = format!("{report:#}");
+    assert!(text.contains("inner failure"), "{text}");
+    assert!(text.contains("attempt: 3"), "{text}");
+}
+
+#[test]
+fn display_is_the_headline_and_alternate_display_has_no_colors() {
+    let report = Report::<TestError>::whatever("outer").field("attempt", 1_u32);
+    assert_eq!(report.to_string(), "outer");
+    let text = format!("{report:#}");
+    assert!(text.contains("attempt: 1"), "{text}");
+    assert!(!text.contains('\x1b'), "{text}");
+}
+
+#[test]
+fn field_debug_redacts_non_public_values() {
+    let report = Report::<TestError>::whatever("failed")
+        .sensitive_field("user", "alice")
+        .secret_field("token", "hunter2");
+    let debug = format!("{:?}", report.context());
+    assert!(!debug.contains("alice"), "{debug}");
+    assert!(!debug.contains("hunter2"), "{debug}");
+}
+
+#[test]
+fn catch_unwind_ignores_captures_of_other_panics() {
+    let report = catch_unwind(AssertUnwindSafe(|| {
+        let _ = std::panic::catch_unwind(|| panic!("an earlier panic"));
+        std::panic::resume_unwind(Box::new(CancellationSignal));
+    }))
+    .expect_err("the closure resumes unwinding");
+    assert!(report.error().payload_is::<CancellationSignal>());
+    let text = format!("{report:#}");
+    assert!(!text.contains("an earlier panic"), "{text}");
+
+    let report = catch_unwind(AssertUnwindSafe(|| {
+        let _ = std::panic::catch_unwind(|| panic!("an earlier panic"));
+        std::panic::resume_unwind(Box::new("a resumed panic"));
+    }))
+    .expect_err("the closure resumes unwinding");
+    assert_eq!(report.to_string(), "a resumed panic");
 }

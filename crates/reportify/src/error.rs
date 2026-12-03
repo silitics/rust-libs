@@ -28,6 +28,15 @@ pub trait Error: 'static + Send + Sync + Debug {
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
+
+    /// The lower-level error this error wraps, if any.
+    ///
+    /// Reports render and export this chain of sources below the error. Implemented
+    /// through [`std::error::Error::source`] for standard errors. Named differently from
+    /// it, so that calls stay unambiguous when both traits are in scope.
+    fn source_error(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
 }
 
 impl<E> Error for E
@@ -36,6 +45,10 @@ where
 {
     fn message(&self) -> Option<&dyn Display> {
         Some(self)
+    }
+
+    fn source_error(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source()
     }
 }
 

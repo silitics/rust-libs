@@ -5,14 +5,19 @@
 //! location or backtrace left to capture. The only place those are still available is
 //! inside a panic hook, which runs synchronously on the panicking thread *before*
 //! unwinding proceeds. So a global hook captures them into a thread-local the moment a
-//! panic starts, and [`catch_unwind`] drains that thread-local right after
-//! `std::panic::catch_unwind` returns. This is safe without synchronization, since the
-//! hook always runs on the same thread, immediately before, with no possibility of
-//! another panic happening in between.
-
-use std::any::Any;
+//! panic starts, and [`catch_unwind`] takes that capture right after
+//! `std::panic::catch_unwind` returns.
+//!
+//! The capture is not always the caught panic's: a panic caught by a nested
+//! `std::panic::catch_unwind` leaves its capture behind, and `std::panic::resume_unwind`
+//! runs no hook. So [`catch_unwind`] clears the capture before running its closure and
+//! uses a capture only if it matches the caught payload's type and message. Otherwise,
+//! the report has the payload's message, the location of the [`catch_unwind`] call, and
+//! no backtrace.
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::fmt::{Debug, Display};
+use std::io::Write as _;
 use std::panic::{PanicHookInfo, UnwindSafe};
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
@@ -28,6 +33,8 @@ use crate::report::Report;
 use crate::value::Value;
 
 struct PanicCapture {
+    /// Type of the panic's payload, to match the capture with a caught payload.
+    payload_type: TypeId,
     location: Option<SourceLocation>,
     backtrace: Backtrace,
     #[cfg(feature = "spantrace")]
@@ -236,17 +243,24 @@ fn ensure_hook_installed() {
             };
 
             let capture = PanicCapture {
+                payload_type: info.payload().type_id(),
                 location: info.location().map(SourceLocation::from_std),
                 backtrace: Backtrace::force_capture(),
                 #[cfg(feature = "spantrace")]
                 spantrace: SpanTrace::capture(),
                 message,
             };
-            LAST_PANIC.with(|cell| *cell.borrow_mut() = Some(capture));
+            // Panics during thread-local destruction cannot be captured.
+            let _ = LAST_PANIC.try_with(|cell| *cell.borrow_mut() = Some(capture));
 
+            // Ignore write errors: panicking in a panic hook aborts the process.
             match (rendered, pretty) {
-                (Some(rendered), _) => eprintln!("{}", rendered.0),
-                (None, Some(text)) => eprintln!("{text}"),
+                (Some(rendered), _) => {
+                    let _ = writeln!(std::io::stderr(), "{}", rendered.0);
+                }
+                (None, Some(text)) => {
+                    let _ = writeln!(std::io::stderr(), "{text}");
+                }
                 (None, None) => previous(info),
             }
         }));
@@ -404,36 +418,62 @@ pub fn install_pretty_panic_hook_with(options: PrettyPanicOptions) {
 ///     Err(report) => panic!("unexpected panic: {report}"),
 /// }
 /// ```
+#[track_caller]
 pub fn catch_unwind<F, T>(f: F) -> Result<T, Report<Panicked>>
 where
     F: FnOnce() -> T + UnwindSafe,
 {
     ensure_hook_installed();
+    take_capture();
     match std::panic::catch_unwind(f) {
         Ok(value) => Ok(value),
         Err(payload) => {
-            let capture = LAST_PANIC.with(|cell| cell.borrow_mut().take());
-            let message = capture.as_ref().map_or_else(
-                || "thread panicked".to_owned(),
-                |capture| capture.message.clone(),
-            );
+            let text = payload_text(&*payload).map(str::to_owned);
+            let capture = take_capture().filter(|capture| {
+                capture.payload_type == (*payload).type_id()
+                    && text.as_ref().is_none_or(|text| *text == capture.message)
+            });
+            let message = match (&capture, text) {
+                (Some(capture), _) => capture.message.clone(),
+                (None, Some(text)) => text,
+                (None, None) => "thread panicked".to_owned(),
+            };
+            let payload = Mutex::new(payload);
             let report = match capture {
                 Some(capture) => Report::from_capture(
-                    Panicked {
-                        payload: Mutex::new(payload),
-                    },
+                    Panicked { payload },
                     capture.location.unwrap_or_else(SourceLocation::caller),
                     capture.backtrace,
                     #[cfg(feature = "spantrace")]
                     capture.spantrace,
                 ),
-                // Should not normally happen (our hook is always installed above), but
-                // fall back to a fresh capture rather than panicking ourselves.
-                None => Report::new(Panicked {
-                    payload: Mutex::new(payload),
-                }),
+                // The panic ran no hook or its capture was replaced, so its location and
+                // backtrace are unknown.
+                None => Report::from_capture(
+                    Panicked { payload },
+                    SourceLocation::caller(),
+                    Backtrace::disabled(),
+                    #[cfg(feature = "spantrace")]
+                    SpanTrace::new(tracing::Span::none()),
+                ),
             };
             Err(report.message(message))
         }
     }
+}
+
+/// Take the capture of the thread's last panic, if any.
+fn take_capture() -> Option<PanicCapture> {
+    LAST_PANIC
+        .try_with(|cell| cell.borrow_mut().take())
+        .ok()
+        .flatten()
+}
+
+/// The message of a panic payload created by `panic!`, if it is one.
+fn payload_text(payload: &(dyn Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<&'static str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
 }

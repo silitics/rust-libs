@@ -1,8 +1,7 @@
 //! Machine-readable export of a [`Report`](crate::Report), with redaction.
 
-use crate::annotation;
 use crate::annotation::Annotation;
-use crate::context::Context;
+use crate::erased::AnyReport;
 use crate::value::{Value, Visibility};
 
 /// Options controlling machine export.
@@ -94,6 +93,7 @@ pub enum ExportedAnnotation {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedField {
     /// Field key.
     pub key: String,
@@ -112,6 +112,7 @@ pub struct ExportedField {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedFrame {
     /// The symbol name, demangled, if resolved.
     pub symbol: Option<String>,
@@ -131,6 +132,7 @@ pub struct ExportedFrame {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedSpan {
     /// The span's name.
     pub name: String,
@@ -150,15 +152,22 @@ pub struct ExportedSpan {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedReport {
     /// Error type name.
     pub error_type: String,
     /// Error code.
     pub error_code: Option<String>,
-    /// Headline message: the most recent [`Message`](crate::Message) annotation, falling
-    /// back to the error's own message. Usually the former. `Whatever` types never carry
-    /// their own message, so this is where their description actually lives.
+    /// The line a rendered report starts with: the most recent
+    /// [`Message`](crate::Message) annotation, or else the error's own message, or else
+    /// the error type name.
+    pub headline: String,
+    /// The error's own message, if it has one. `Whatever` types never carry their own
+    /// message; their description is the headline.
     pub error_message: Option<String>,
+    /// Messages of the chain of standard errors below the error, from
+    /// [`Error::source_error`](crate::Error::source_error), outermost first.
+    pub sources: Vec<String>,
     /// The report's narrative.
     pub annotations: Vec<ExportedAnnotation>,
     /// Structured fields, redacted according to the requested [`ExportOptions`].
@@ -177,19 +186,25 @@ pub struct ExportedReport {
     pub factors: Vec<ExportedReport>,
 }
 
-pub(crate) fn build(
-    error_type: &'static str,
-    error_message: Option<String>,
-    error_code: Option<&'static str>,
-    context: &Context,
-    options: ExportOptions,
-) -> ExportedReport {
+pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedReport {
+    let context = node.context();
+    let erased_error = node.error_as_erased();
+    let mut sources = Vec::new();
+    if erased_error.is_none() {
+        let mut source = node.error_source();
+        while let Some(error) = source {
+            sources.push(error.to_string());
+            source = error.source();
+        }
+        // Sources are exported as their messages, including erased reports among them;
+        // render the report to see them in full.
+    }
     ExportedReport {
-        error_type: error_type.to_owned(),
-        error_code: error_code.map(str::to_owned),
-        error_message: annotation::headline(context.annotations())
-            .map(str::to_owned)
-            .or(error_message),
+        error_type: node.error_type_name().to_owned(),
+        error_code: node.error_code().map(str::to_owned),
+        headline: node.headline(),
+        error_message: node.error_message().map(ToString::to_string),
+        sources,
         annotations: context
             .annotations()
             .iter()
@@ -233,27 +248,16 @@ pub(crate) fn build(
         }),
         #[cfg(not(feature = "spantrace"))]
         spantrace: None,
-        cause: context.cause().map(|cause| {
-            Box::new(build(
-                cause.error_type_name(),
-                cause.error_message().map(ToString::to_string),
-                cause.error_code(),
-                cause.context(),
-                options,
-            ))
-        }),
+        // An erased report as the error is the report it came from, so export it as the
+        // cause unless the report has one of its own.
+        cause: context
+            .cause()
+            .or(erased_error)
+            .map(|cause| Box::new(build(cause.node(), options))),
         factors: context
             .factors()
             .iter()
-            .map(|factor| {
-                build(
-                    factor.error_type_name(),
-                    factor.error_message().map(ToString::to_string),
-                    factor.error_code(),
-                    factor.context(),
-                    options,
-                )
-            })
+            .map(|factor| build(factor.node(), options))
             .collect(),
     }
 }

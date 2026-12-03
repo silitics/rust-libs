@@ -142,9 +142,10 @@ configuration is invalid
 mod trailer;
 mod tree;
 
+#[cfg(feature = "color")]
 use std::fmt::Display;
 
-use crate::context::Context;
+use crate::erased::AnyReport;
 
 /// Options controlling how a report renders as text.
 ///
@@ -348,14 +349,20 @@ pub enum WrapMode {
     AutoStderr,
 }
 
-pub(crate) fn render(
-    type_name: &'static str,
-    message: Option<&dyn Display>,
-    code: Option<&'static str>,
-    context: &Context,
-    options: RenderOptions,
-) -> String {
-    tree::render(type_name, message, code, context, options)
+pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
+    tree::render(node, options)
+}
+
+/// Format a report for [`Display`](std::fmt::Display): its headline, or with `{:#}`, the
+/// whole report.
+///
+/// Neither depends on the terminal: the alternate form never uses colors or wraps.
+pub(crate) fn display(node: &dyn AnyReport, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if f.alternate() {
+        f.write_str(&render(node, RenderOptions::new().color(ColorMode::Never)))
+    } else {
+        node.write_headline(f)
+    }
 }
 
 /// Apply a [`ColorMode`] to a `console` style: check stdout or stderr for

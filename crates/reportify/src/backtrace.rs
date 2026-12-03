@@ -36,6 +36,18 @@ impl Backtrace {
         Self(std::backtrace::Backtrace::capture())
     }
 
+    /// A backtrace that was not captured.
+    #[cfg(feature = "backtrace")]
+    pub(crate) fn disabled() -> Self {
+        Self(None)
+    }
+
+    /// A backtrace that was not captured.
+    #[cfg(not(feature = "backtrace"))]
+    pub(crate) fn disabled() -> Self {
+        Self(std::backtrace::Backtrace::disabled())
+    }
+
     #[cfg(feature = "backtrace")]
     pub(crate) fn force_capture() -> Self {
         Self(Some(backtrace::Backtrace::new()))
@@ -175,8 +187,20 @@ fn render_skipped(
         return writeln!(out, "<no backtrace>");
     };
 
-    let mut segment = Segment::Init;
     let frames = backtrace.frames();
+    // Inlining can remove reportify's frames, so skip frames only if there are some.
+    let has_reportify_frames = frames.iter().any(|frame| {
+        frame.symbols().iter().any(|symbol| {
+            symbol
+                .name()
+                .is_some_and(|name| is_reportify(&name.to_string()))
+        })
+    });
+    let mut segment = if has_reportify_frames {
+        Segment::Init
+    } else {
+        Segment::User
+    };
     'frame: for (frame_idx, frame) in frames.iter().enumerate() {
         let symbols = frame.symbols();
         for symbol in symbols {
@@ -186,13 +210,13 @@ fn render_skipped(
             let name = name.to_string();
             match segment {
                 Segment::Init => {
-                    if name.starts_with("reportify") {
+                    if is_reportify(&name) {
                         segment = Segment::Reportify;
                     }
                     continue 'frame;
                 }
                 Segment::Reportify => {
-                    if name.contains("reportify") || is_panic_machinery(&name) {
+                    if is_reportify(&name) || is_panic_machinery(&name) {
                         continue 'frame;
                     }
                     segment = Segment::User;
@@ -240,6 +264,12 @@ fn render_skipped(
         }
     }
     Ok(())
+}
+
+/// Whether a symbol belongs to reportify itself, including its generic implementations.
+#[cfg(feature = "backtrace")]
+fn is_reportify(name: &str) -> bool {
+    name.starts_with("reportify::") || name.starts_with("<reportify::")
 }
 
 /// Whether a frame belongs to Rust's own panic machinery rather than to reportify or the

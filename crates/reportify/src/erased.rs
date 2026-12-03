@@ -17,12 +17,59 @@ use crate::report::Report;
 /// any of them. Downcasting back to a concrete error, via [`ErasedReport::error_any`], is
 /// an escape hatch for the rare case where a caller wants to inspect a specific one,
 /// e.g., checking whether it was a caught panic, not the primary way of consuming them.
-trait AnyReport: Send + Sync {
+pub(crate) trait AnyReport: Send + Sync {
     fn error_type_name(&self) -> &'static str;
     fn error_message(&self) -> Option<&dyn Display>;
     fn error_code(&self) -> Option<&'static str>;
+    fn error_source(&self) -> Option<&(dyn StdError + 'static)>;
     fn error_any(&self) -> &dyn Any;
     fn context(&self) -> &Context;
+
+    /// The error as an erased report, if the error is one, e.g., a report that went
+    /// through a standard error boundary and back.
+    fn error_as_erased(&self) -> Option<&ErasedReport> {
+        let error = self.error_any();
+        error.downcast_ref::<ErasedReport>().or_else(|| {
+            error
+                .downcast_ref::<std::io::Error>()
+                .and_then(io_error_as_erased)
+        })
+    }
+
+    /// The line a rendered report starts with: the most recent message annotation, or
+    /// else the error's own message, or else the error's type name.
+    fn write_headline(&self, f: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        match crate::annotation::headline(self.context().annotations()) {
+            Some(headline) => f.write_str(headline),
+            None => match self.error_message() {
+                Some(message) => write!(f, "{message}"),
+                None => f.write_str(self.error_type_name()),
+            },
+        }
+    }
+
+    fn headline(&self) -> String {
+        let mut headline = String::new();
+        let _ = self.write_headline(&mut headline);
+        headline
+    }
+}
+
+/// A standard error as an erased report, if it is one or an I/O error wrapping one.
+///
+/// I/O errors are the most common way for a report to cross a standard error boundary,
+/// e.g., when an [`std::io::Read`] implementation fails, and they do not expose the error
+/// they wrap as their source.
+pub(crate) fn as_erased<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a ErasedReport> {
+    error.downcast_ref::<ErasedReport>().or_else(|| {
+        error
+            .downcast_ref::<std::io::Error>()
+            .and_then(io_error_as_erased)
+    })
+}
+
+fn io_error_as_erased(error: &std::io::Error) -> Option<&ErasedReport> {
+    error.get_ref()?.downcast_ref::<ErasedReport>()
 }
 
 impl<E: Error> AnyReport for Report<E> {
@@ -36,6 +83,10 @@ impl<E: Error> AnyReport for Report<E> {
 
     fn error_code(&self) -> Option<&'static str> {
         self.error().code()
+    }
+
+    fn error_source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.error().source_error()
     }
 
     fn error_any(&self) -> &dyn Any {
@@ -104,16 +155,17 @@ impl ErasedReport {
     }
 }
 
+impl ErasedReport {
+    /// The erased report as seen by rendering and export.
+    pub(crate) fn node(&self) -> &dyn AnyReport {
+        &*self.inner
+    }
+}
+
 impl Display for ErasedReport {
-    /// Display the report's headline, the line a rendered report starts with.
+    /// Display the report's headline, or with `{:#}`, the whole report without colors.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match crate::annotation::headline(self.context().annotations()) {
-            Some(headline) => f.write_str(headline),
-            None => match self.error_message() {
-                Some(message) => message.fmt(f),
-                None => f.write_str(self.error_type_name()),
-            },
-        }
+        render::display(self.node(), f)
     }
 }
 
@@ -121,10 +173,7 @@ impl Debug for ErasedReport {
     /// Render the report with full detail, like [`Report`]'s [`Debug`] implementation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&render::render(
-            self.error_type_name(),
-            self.error_message(),
-            self.error_code(),
-            self.context(),
+            self.node(),
             RenderOptions::default().verbose(),
         ))
     }
@@ -132,13 +181,15 @@ impl Debug for ErasedReport {
 
 /// An erased report is a standard error, so it can go where an API expects one.
 ///
-/// Its [`source`](StdError::source) is the report's cause. Factors are not sources;
-/// they appear when the report is rendered, e.g., through [`Debug`].
+/// Its [`source`](StdError::source) is the report's cause, or else the source of its
+/// error. Factors are not sources; they appear when the report is rendered, e.g.,
+/// through [`Debug`].
 impl StdError for ErasedReport {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.context()
-            .cause()
-            .map(|cause| cause as &(dyn StdError + 'static))
+        match self.context().cause() {
+            Some(cause) => Some(cause),
+            None => self.inner.error_source(),
+        }
     }
 }
 

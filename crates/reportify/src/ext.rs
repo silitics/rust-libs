@@ -15,12 +15,8 @@ pub trait ErrorExt: Error + Sized {
     /// Escalate this error directly into a differently-typed report.
     fn escalate<F: Error>(self, error: F) -> Report<F>;
 
-    /// Convert this error into a freeform [`Whatever`] report.
-    ///
-    /// # Panics
-    ///
-    /// Does not panic; the description is required so there is no way to construct a
-    /// report without one.
+    /// Convert this error into a freeform [`Whatever`] report, with this error as its
+    /// cause.
     fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Report<F>;
 
     /// Convert this error into a freeform [`Whatever`] report with a lazily computed
@@ -372,7 +368,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                 tracing::error!(
                     error.r#type = report.error().type_name(),
                     error.code = report.error().code(),
-                    "{report}"
+                    "{report:#}"
                 );
                 None
             }
@@ -386,7 +382,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                 tracing::warn!(
                     error.r#type = report.error().type_name(),
                     error.code = report.error().code(),
-                    "{report}"
+                    "{report:#}"
                 );
                 None
             }
@@ -400,7 +396,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                 tracing::info!(
                     error.r#type = report.error().type_name(),
                     error.code = report.error().code(),
-                    "{report}"
+                    "{report:#}"
                 );
                 None
             }

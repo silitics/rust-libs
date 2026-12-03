@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+### Features
+
+- `VersionReq`, `Comparator`, and `Operator` implement `Hash`.
+
 ## 0.3.0
 
 ### Breaking Changes

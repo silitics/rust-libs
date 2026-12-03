@@ -21,9 +21,9 @@ use crate::value::{Field, Value};
 /// fields, or factors accumulate in the context: growing either never grows
 /// `size_of::<Report<E>>()`, which stays constant since `Report<E>` is what every `?` on
 /// a `Result<T, Report<E>>` moves.
-struct Inner<E> {
-    error: E,
-    context: Context,
+pub(crate) struct Inner<E> {
+    pub(crate) error: E,
+    pub(crate) context: Context,
 }
 
 /// A typed error (`E`) together with everything else needed to report it: a narrative,
@@ -36,6 +36,23 @@ pub struct Report<E> {
 }
 
 impl<E> Report<E> {
+    /// The report's single allocation, e.g., to erase its type without another one.
+    pub(crate) fn into_inner(self) -> Box<Inner<E>> {
+        self.inner
+    }
+
+    pub(crate) fn from_inner(inner: Box<Inner<E>>) -> Self {
+        Self { inner }
+    }
+
+    /// The report as seen by rendering and export.
+    pub(crate) fn node(&self) -> &dyn crate::erased::AnyReport
+    where
+        E: Error,
+    {
+        &*self.inner
+    }
+
     /// The underlying typed error.
     #[must_use]
     pub fn error(&self) -> &E {
@@ -85,6 +102,18 @@ impl<E: Error> Report<E> {
         E: Whatever,
     {
         Self::new(E::new()).message(description)
+    }
+
+    /// Set a stable, machine-readable code for this report, taking precedence over the
+    /// error's own [`Error::code`].
+    ///
+    /// Standard errors cannot implement [`Error::code`] themselves, as they implement
+    /// [`Error`] through a blanket implementation, so this is how reports of them get
+    /// one.
+    #[must_use]
+    pub fn code(mut self, code: &'static str) -> Self {
+        self.inner.context.code = Some(code);
+        self
     }
 
     /// Add a message describing what was being attempted, or what happened.
@@ -211,6 +240,9 @@ impl<E: Error> Report<E> {
     /// a cause to an already-existing report, only to derive a new report from an old
     /// one.
     ///
+    /// The new report captures a backtrace only if `self` has none, as the backtrace of
+    /// `self` already covers the escalation.
+    ///
     /// ```
     /// use reportify::{new_whatever_type, Report, Whatever};
     ///
@@ -224,9 +256,11 @@ impl<E: Error> Report<E> {
     #[track_caller]
     #[must_use]
     pub fn escalate<F: Error>(self, error: F) -> Report<F> {
-        let mut escalated = Report::new(error);
-        escalated.inner.context.cause = Some(self.into());
-        escalated
+        let mut context = Context::capture_escalated(self.context());
+        context.cause = Some(self.into());
+        Report {
+            inner: Box::new(Inner { error, context }),
+        }
     }
 
     /// Export this report for machine consumption, redacting sensitive and secret fields.
@@ -254,7 +288,7 @@ impl<E: Error> Report<E> {
     /// ```
     #[must_use]
     pub fn export_with(&self, options: ExportOptions) -> ExportedReport {
-        crate::export::build(self, options)
+        crate::export::build(&*self.inner, options)
     }
 
     /// Render this report as text, with explicit control over charset, color, and detail.
@@ -277,7 +311,7 @@ impl<E: Error> Report<E> {
     /// ```
     #[must_use]
     pub fn render(&self, options: render::RenderOptions) -> String {
-        render::render(self, options)
+        render::render(&*self.inner, options)
     }
 
     /// Render and print this report to stdout, followed by a newline.
@@ -318,6 +352,7 @@ impl<E: Error> Report<E> {
             inner: Box::new(Inner {
                 error,
                 context: Context {
+                    code: None,
                     annotations: Vec::new(),
                     fields: Vec::new(),
                     location,
@@ -338,7 +373,7 @@ impl<E: Error> Display for Report<E> {
     /// Neither depends on the terminal, so the output is the same wherever it goes, e.g.,
     /// into a log file or an HTTP response.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        render::display(self, f)
+        render::display(&*self.inner, f)
     }
 }
 

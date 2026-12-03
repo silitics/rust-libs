@@ -259,9 +259,8 @@ fn ensure_hook_installed() {
             let capture = PanicCapture {
                 payload_type: info.payload().type_id(),
                 location: info.location().map(SourceLocation::from_std),
-                // Resolving symbols is expensive, so only a panic `catch_unwind` catches
-                // pays for it.
-                backtrace: Backtrace::capture_unresolved(),
+                // Symbols are resolved only when a caught panic's report is rendered.
+                backtrace: Backtrace::capture(),
                 #[cfg(feature = "spantrace")]
                 spantrace: SpanTrace::capture(),
                 message,
@@ -471,13 +470,10 @@ where
             };
             let payload = Mutex::new(payload);
             let report = match capture {
-                Some(mut capture) => Report::from_capture(
+                Some(capture) => Report::from_capture(
                     Panicked { payload },
                     capture.location.unwrap_or_else(SourceLocation::caller),
-                    {
-                        capture.backtrace.resolve();
-                        capture.backtrace
-                    },
+                    capture.backtrace,
                     #[cfg(feature = "spantrace")]
                     capture.spantrace,
                 ),

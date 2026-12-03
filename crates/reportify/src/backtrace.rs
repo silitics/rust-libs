@@ -16,57 +16,28 @@ use crate::render::styled;
 /// A captured backtrace. See [`Context::backtrace`](crate::Context::backtrace).
 pub struct Backtrace(Repr);
 
+/// Frames are captured unresolved, which is cheap, and resolved when the backtrace is
+/// first rendered or exported, behind a mutex so that this happens through `&self`.
 #[cfg(feature = "backtrace")]
-type Repr = Option<backtrace::Backtrace>;
+type Repr = Option<std::sync::Mutex<backtrace::Backtrace>>;
 #[cfg(not(feature = "backtrace"))]
 type Repr = std::backtrace::Backtrace;
 
 impl Backtrace {
+    /// Capture a backtrace if backtraces are enabled, without resolving its symbols.
     #[cfg(feature = "backtrace")]
     pub(crate) fn capture() -> Self {
-        Self(if enabled() {
-            Some(backtrace::Backtrace::new())
+        if enabled() {
+            Self::force_capture()
         } else {
-            None
-        })
+            Self(None)
+        }
     }
 
     #[cfg(not(feature = "backtrace"))]
     pub(crate) fn capture() -> Self {
         Self(std::backtrace::Backtrace::capture())
     }
-
-    /// Capture a backtrace if enabled, deferring symbol resolution to [`Self::resolve`].
-    #[cfg(feature = "backtrace")]
-    pub(crate) fn capture_unresolved() -> Self {
-        Self(if enabled() {
-            Some(backtrace::Backtrace::new_unresolved())
-        } else {
-            None
-        })
-    }
-
-    /// Capture a backtrace if enabled. The standard library resolves symbols lazily.
-    #[cfg(not(feature = "backtrace"))]
-    pub(crate) fn capture_unresolved() -> Self {
-        Self::capture()
-    }
-
-    /// Resolve the symbols of a backtrace captured with [`Self::capture_unresolved`].
-    #[cfg(feature = "backtrace")]
-    pub(crate) fn resolve(&mut self) {
-        if let Some(backtrace) = &mut self.0 {
-            backtrace.resolve();
-        }
-    }
-
-    /// Resolve the symbols of a backtrace captured with [`Self::capture_unresolved`].
-    #[cfg(not(feature = "backtrace"))]
-    #[allow(
-        clippy::unused_self,
-        reason = "matches the method with the `backtrace` feature"
-    )]
-    pub(crate) fn resolve(&mut self) {}
 
     /// A backtrace that was not captured.
     #[cfg(feature = "backtrace")]
@@ -80,9 +51,24 @@ impl Backtrace {
         Self(std::backtrace::Backtrace::disabled())
     }
 
+    /// Capture a backtrace, without resolving its symbols.
     #[cfg(feature = "backtrace")]
     pub(crate) fn force_capture() -> Self {
-        Self(Some(backtrace::Backtrace::new()))
+        Self(Some(std::sync::Mutex::new(
+            backtrace::Backtrace::new_unresolved(),
+        )))
+    }
+
+    /// The captured backtrace with its symbols resolved, if any.
+    #[cfg(feature = "backtrace")]
+    fn resolved(&self) -> Option<std::sync::MutexGuard<'_, backtrace::Backtrace>> {
+        let mut backtrace = self
+            .0
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        backtrace.resolve();
+        Some(backtrace)
     }
 
     #[cfg(not(feature = "backtrace"))]
@@ -109,7 +95,7 @@ impl Backtrace {
     /// unfiltered.
     #[cfg(feature = "backtrace")]
     pub(crate) fn write(&self, out: &mut String, color: ColorMode) -> fmt::Result {
-        render_skipped(out, self.0.as_ref(), color)
+        render_skipped(out, self.resolved().as_deref(), color)
     }
 
     /// Render this backtrace: with the `backtrace` feature, reportify's own frames and
@@ -128,7 +114,7 @@ impl Backtrace {
     pub(crate) fn export_frames(&self) -> Vec<crate::export::ExportedFrame> {
         use crate::export::ExportedFrame;
 
-        let Some(backtrace) = self.0.as_ref() else {
+        let Some(backtrace) = self.resolved() else {
             return Vec::new();
         };
 
@@ -300,13 +286,15 @@ fn render_skipped(
 
 /// Whether a symbol names a path in reportify, e.g., `reportify::Report::new` or
 /// `<reportify[1a2b3c]::Report<E>>::new`, but not a path in a crate whose name only
-/// contains `reportify`.
+/// contains `reportify` or in a module named `reportify`.
 #[cfg(feature = "backtrace")]
 fn is_reportify(name: &str) -> bool {
     name.match_indices("reportify").any(|(index, _)| {
         let before = name[..index].chars().next_back();
         let after = name[index + "reportify".len()..].chars().next();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && matches!(after, Some(':' | '['))
+        // A path starting with `reportify`, not a module of that name in another crate.
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            && matches!(after, Some(':' | '['))
     })
 }
 

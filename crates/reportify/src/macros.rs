@@ -33,6 +33,8 @@ macro_rules! new_whatever_type {
 }
 
 /// Create a freeform report and return it as an error.
+///
+/// Takes the same arguments as [`whatever!`].
 #[macro_export]
 macro_rules! bail {
     ($($arg:tt)*) => {
@@ -41,10 +43,19 @@ macro_rules! bail {
 }
 
 /// Create a freeform report.
+///
+/// Takes a format string with arguments, like [`format!`], or any expression that
+/// converts into a [`Message`](crate::Message), e.g., a `String` variable.
 #[macro_export]
 macro_rules! whatever {
-    ($($arg:tt)*) => {
-        $crate::Report::whatever(::std::format!($($arg)*))
+    ($fmt:literal $(,)?) => {
+        $crate::Report::whatever(::std::format!($fmt))
+    };
+    ($fmt:literal, $($arg:tt)*) => {
+        $crate::Report::whatever(::std::format!($fmt, $($arg)*))
+    };
+    ($message:expr $(,)?) => {
+        $crate::Report::whatever($message)
     };
 }
 

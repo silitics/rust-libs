@@ -1,12 +1,13 @@
 //! Tree-drawing: connectors, indentation, and recursion over a report's narrative,
 //! fields, cause, and factors.
 
+use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt::Display;
 
 use crate::annotation::Annotation;
 use crate::context::Context;
-use crate::erased::AnyReport;
+use crate::erased::{AnyReport, MAX_NESTING};
 #[cfg(feature = "color")]
 use crate::render::styled;
 use crate::render::{Charset, ColorMode, Detail, RenderOptions, resolve_wrap_width, trailer};
@@ -81,6 +82,8 @@ struct Renderer<'a> {
     detail: Detail,
     wrap_width: Option<usize>,
     trailers: Vec<&'a Context>,
+    /// Number of reports being rendered, from the root to the current one.
+    nesting: usize,
 }
 
 pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
@@ -95,6 +98,7 @@ pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
         detail: options.detail,
         wrap_width: resolve_wrap_width(options.wrap),
         trailers: Vec::new(),
+        nesting: 0,
     };
     renderer.render_report(node, 0, 0);
     if renderer.detail == Detail::Verbose {
@@ -121,7 +125,7 @@ impl<'a> Renderer<'a> {
             _ => node,
         };
         let context = node.context();
-        let headline = node.headline();
+        let headline = escape_controls(&node.headline()).into_owned();
         let styled_headline = match node.error_code() {
             Some(code) => format!("{} [{code}]", style_headline(self.color, &headline)),
             None => style_headline(self.color, &headline),
@@ -138,7 +142,9 @@ impl<'a> Renderer<'a> {
             && crate::annotation::headline(context.annotations()).is_some()
             && let Some(message) = node.error_message()
         {
-            children.push(Child::Line(message.to_string()));
+            children.push(Child::Line(
+                escape_controls(&message.to_string()).into_owned(),
+            ));
         }
 
         if self.detail != Detail::Compact {
@@ -154,14 +160,23 @@ impl<'a> Renderer<'a> {
             } else {
                 format!("<redacted:{}>", field.visibility)
             };
-            children.push(Child::Line(format!("{}: {value}", field.key)));
+            children.push(Child::Line(format!(
+                "{}: {}",
+                escape_controls(&field.key),
+                escape_controls(&value)
+            )));
         }
 
         for annotation in other_annotations(context) {
             match annotation {
-                Annotation::Message { text, .. } => children.push(Child::Line(text.clone())),
+                Annotation::Message { text, .. } => {
+                    children.push(Child::Line(escape_controls(text).into_owned()));
+                }
                 Annotation::Suggestion { text, .. } => {
-                    children.push(Child::Line(style_suggestion(self.color, text)));
+                    children.push(Child::Line(style_suggestion(
+                        self.color,
+                        &escape_controls(text),
+                    )));
                 }
             }
         }
@@ -237,12 +252,18 @@ impl<'a> Renderer<'a> {
                 }
                 Child::Report(report, kind, depth) => {
                     self.out.push_str(kind.label());
-                    self.render_report(report, kind.label().chars().count(), depth);
+                    if self.nesting >= MAX_NESTING {
+                        self.out.push_str("further reports omitted");
+                    } else {
+                        self.nesting += 1;
+                        self.render_report(report, kind.label().chars().count(), depth);
+                        self.nesting -= 1;
+                    }
                 }
                 Child::Source(source, depth) => {
                     const LABEL: &str = "source: ";
                     self.out.push_str(LABEL);
-                    let wrapped = self.wrap(&source.to_string(), LABEL.len());
+                    let wrapped = self.wrap(&escape_controls(&source.to_string()), LABEL.len());
                     push_multiline(&mut self.out, &self.indent, &wrapped);
                     let next = source.source().map(|next| source_child(next, depth + 1));
                     self.render_children(next.into_iter().collect());
@@ -362,6 +383,27 @@ fn style_suggestion(color: ColorMode, text: &str) -> String {
 #[cfg(not(feature = "color"))]
 fn style_suggestion(_color: ColorMode, text: &str) -> String {
     format!("suggestion: {text}")
+}
+
+/// Replace control characters other than line breaks and tabs with escapes, so that
+/// text from errors and reports cannot control the terminal it is rendered to.
+fn escape_controls(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_escaped) {
+        return Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_escaped(c) {
+            escaped.extend(c.escape_unicode());
+        } else {
+            escaped.push(c);
+        }
+    }
+    Cow::Owned(escaped)
+}
+
+fn is_escaped(c: char) -> bool {
+    c.is_control() && c != '\n' && c != '\t'
 }
 
 /// Whether a context has nothing to show besides its location and backtrace.

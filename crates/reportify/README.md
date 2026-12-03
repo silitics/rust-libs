@@ -69,7 +69,8 @@ application's own version through `PrettyPanicOptions`.
 `ResultExt::log_error`/`log_warning`/`log_info` log a report through `tracing` at the
 matching level; `ResultExt::ignore` is `log_error` with the value discarded too. The
 rendered report becomes the event's message; the error's type name and code (when it has
-one) are attached as separate `error.type`/`error.code` fields, so a structured
+one, from the error or from `Report::code`) are attached as separate
+`error.type`/`error.code` fields, along with the caller's file and line, so a structured
 subscriber can filter or group on them without parsing the message text.
 
 ## Rendering

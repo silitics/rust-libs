@@ -8,7 +8,7 @@ use std::fmt::{Debug, Display};
 use crate::context::Context;
 use crate::error::Error;
 use crate::render::{self, RenderOptions};
-use crate::report::Report;
+use crate::report::{Inner, Report};
 
 /// Object-safe view of a [`Report<E>`] that hides the concrete error type `E`.
 ///
@@ -25,6 +25,8 @@ pub(crate) trait AnyReport: Send + Sync {
     fn error_as_std(&self) -> Option<&(dyn StdError + 'static)>;
     fn error_any(&self) -> &dyn Any;
     fn context(&self) -> &Context;
+    fn context_mut(&mut self) -> &mut Context;
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync>;
 
     /// The error as an erased report, if the error is one, e.g., a report that went
     /// through a standard error boundary and back.
@@ -56,6 +58,10 @@ pub(crate) trait AnyReport: Send + Sync {
     }
 }
 
+/// Most reports nested in each other, through causes, factors, or sources, that
+/// rendering and export follow, so that a long chain cannot overflow the stack.
+pub(crate) const MAX_NESTING: usize = 256;
+
 /// Most sources of a standard error that rendering and export follow.
 ///
 /// A standard error can return itself or an earlier error as its source, so following
@@ -79,33 +85,41 @@ fn io_error_as_erased(error: &std::io::Error) -> Option<&ErasedReport> {
     error.get_ref()?.downcast_ref::<ErasedReport>()
 }
 
-impl<E: Error> AnyReport for Report<E> {
+impl<E: Error> AnyReport for Inner<E> {
     fn error_type_name(&self) -> &'static str {
-        self.error().type_name()
+        self.error.type_name()
     }
 
     fn error_message(&self) -> Option<&dyn Display> {
-        self.error().message()
+        self.error.message()
     }
 
     fn error_code(&self) -> Option<&'static str> {
-        self.error().code()
+        self.context.code.or_else(|| self.error.code())
     }
 
     fn error_source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.error().source_error()
+        self.error.source_error()
     }
 
     fn error_as_std(&self) -> Option<&(dyn StdError + 'static)> {
-        self.error().as_std_error()
+        self.error.as_std_error()
     }
 
     fn error_any(&self) -> &dyn Any {
-        self.error()
+        &self.error
     }
 
     fn context(&self) -> &Context {
-        self.context()
+        &self.context
+    }
+
+    fn context_mut(&mut self) -> &mut Context {
+        &mut self.context
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
+        self
     }
 }
 
@@ -164,9 +178,51 @@ impl ErasedReport {
     pub fn context(&self) -> &Context {
         self.inner.context()
     }
+
+    /// Recover the typed report, if its error is an `E`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the erased report unchanged if its error is not an `E`.
+    #[allow(
+        clippy::missing_panics_doc,
+        reason = "checking the error's type first makes the downcast infallible"
+    )]
+    pub fn downcast<E: Error>(self) -> Result<Report<E>, Self> {
+        if self.inner.error_any().is::<E>() {
+            let inner = self
+                .inner
+                .into_any()
+                .downcast::<Inner<E>>()
+                .expect("the error is an `E`, so the report is an `Inner<E>`");
+            Ok(Report::from_inner(inner))
+        } else {
+            Err(self)
+        }
+    }
+
+    /// Render the report as text, like [`Report::render`].
+    #[must_use]
+    pub fn render(&self, options: RenderOptions) -> String {
+        render::render(self.node(), options)
+    }
+
+    /// Export the report for machine consumption, like [`Report::export_with`].
+    #[must_use]
+    pub fn export_with(
+        &self,
+        options: crate::export::ExportOptions,
+    ) -> crate::export::ExportedReport {
+        crate::export::build(self.node(), options)
+    }
 }
 
 impl ErasedReport {
+    /// Detach the report's cause, e.g., to drop a long chain of causes iteratively.
+    pub(crate) fn take_cause(&mut self) -> Option<ErasedReport> {
+        self.inner.context_mut().cause.take()
+    }
+
     /// The erased report as seen by rendering and export.
     pub(crate) fn node(&self) -> &dyn AnyReport {
         &*self.inner
@@ -223,7 +279,7 @@ impl StdError for ErasedReport {
 impl<E: Error> From<Report<E>> for ErasedReport {
     fn from(report: Report<E>) -> Self {
         ErasedReport {
-            inner: Box::new(report),
+            inner: report.into_inner(),
         }
     }
 }

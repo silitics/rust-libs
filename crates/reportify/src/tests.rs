@@ -868,6 +868,21 @@ fn log_error_attaches_structured_type_and_code_fields() {
         subscriber.field("error.code").as_deref(),
         Some("E_RATE_LIMIT")
     );
+
+    let subscriber = RecordingSubscriber::default();
+    let result: crate::Result<(), std::io::Error> =
+        Err(std::io::Error::other("boom").report().code("E_IO"));
+    let line = line!() + 2;
+    tracing::subscriber::with_default(subscriber.clone(), || {
+        let _ = result.log_error();
+    });
+    assert_eq!(subscriber.field("error.code").as_deref(), Some("E_IO"));
+    assert_eq!(subscriber.field("code.line.number"), Some(line.to_string()));
+    assert!(
+        subscriber
+            .field("code.file.path")
+            .is_some_and(|path| path.ends_with("tests.rs"))
+    );
 }
 
 #[test]
@@ -1048,4 +1063,111 @@ fn source_cycles_through_erased_reports_are_truncated() {
     }
     assert!(exported.sources_truncated);
     assert!(depth <= 64, "{depth}");
+}
+
+#[test]
+fn values_convert_from_common_types() {
+    use crate::Value;
+
+    assert_eq!(Value::from(7_usize), Value::Unsigned(7));
+    assert_eq!(Value::from(-7_isize), Value::Signed(-7));
+    assert_eq!(Value::from(u128::MAX), Value::String(u128::MAX.to_string()));
+    assert_eq!(Value::from(5_u128), Value::Unsigned(5));
+    assert_eq!(Value::from('x'), Value::String("x".to_owned()));
+    assert_eq!(
+        Value::from(std::borrow::Cow::Borrowed("text")),
+        Value::String("text".to_owned())
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn non_finite_floats_round_trip_through_json() {
+    use crate::Value;
+
+    for value in [f64::INFINITY, f64::NEG_INFINITY, 1.5] {
+        let json = serde_json::to_string(&Value::Float(value)).expect("serializes");
+        let decoded: Value = serde_json::from_str(&json).expect("deserializes");
+        assert_eq!(decoded, Value::Float(value), "{json}");
+    }
+    let json = serde_json::to_string(&Value::Float(f64::NAN)).expect("serializes");
+    let decoded: Value = serde_json::from_str(&json).expect("deserializes");
+    assert!(
+        matches!(decoded, Value::Float(value) if value.is_nan()),
+        "{json}"
+    );
+}
+
+#[test]
+fn messages_accept_borrowed_and_formatted_text() {
+    let text = String::from("borrowed");
+    let report = Report::<TestError>::whatever(&text)
+        .message(format_args!("formatted {}", 1))
+        .message(std::borrow::Cow::Borrowed("cow"));
+    let rendered = format!("{report:#}");
+    for part in ["borrowed", "formatted 1", "cow"] {
+        assert!(rendered.contains(part), "{rendered}");
+    }
+    let message = String::from("from a variable");
+    let report: Report<TestError> = crate::whatever!(message);
+    assert_eq!(report.to_string(), "from a variable");
+}
+
+#[test]
+fn erased_reports_downcast_back_into_typed_reports() {
+    let erased = ErasedReport::from(Report::<TestError>::whatever("typed").field("key", 1_u32));
+    let erased = erased
+        .downcast::<OtherError>()
+        .expect_err("the error is not an `OtherError`");
+    let report = erased
+        .downcast::<TestError>()
+        .expect("the error is a `TestError`");
+    assert_eq!(report.to_string(), "typed");
+    assert_eq!(report.context().fields().len(), 1);
+}
+
+#[test]
+fn report_codes_take_precedence_over_error_codes() {
+    let report = std::io::Error::other("boom").report().code("E_IO");
+    assert_eq!(report.export().error_code.as_deref(), Some("E_IO"));
+    assert!(format!("{report:#}").contains("[E_IO]"));
+}
+
+#[test]
+fn control_characters_are_escaped_when_rendering() {
+    let report = Report::<TestError>::whatever("bad\u{1b}[31mred").field("key", "a\u{7}b");
+    let text = format!("{report:#}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert!(!text.contains('\u{7}'), "{text}");
+    assert!(text.contains("\\u{1b}"), "{text}");
+}
+
+#[test]
+fn long_cause_chains_render_export_and_drop_without_overflowing() {
+    let mut report = Report::<TestError>::whatever("root");
+    for _ in 0..100_000 {
+        report = report.escalate(TestError(()));
+    }
+    let text = format!("{report:#}");
+    assert!(text.contains("further reports omitted"));
+    let mut exported = report.export();
+    let mut depth = 0;
+    while let Some(cause) = exported.cause {
+        exported = *cause;
+        depth += 1;
+    }
+    assert_eq!(depth, 256);
+    assert!(exported.nested_omitted);
+    drop(report);
+}
+
+#[test]
+fn escalated_reports_reuse_the_backtrace_of_their_cause() {
+    let report = Report::<TestError>::whatever("root");
+    let had_backtrace = report.context().has_backtrace();
+    let escalated = report.escalate(OtherError(()));
+    assert!(
+        !had_backtrace || !escalated.context().has_backtrace(),
+        "an escalated report must not capture a second backtrace"
+    );
 }

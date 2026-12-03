@@ -14,11 +14,25 @@
   showing the whole report.
 - Bare errors no longer convert into `ErasedReport` implicitly. Use
   `ErasedReport::new`.
+- `SourceLocation::file` is a `Cow<'static, str>`, so capturing a location no longer
+  allocates.
+- Exported reports have the new fields `headline`, `sources`, `sources_truncated`, and
+  `nested_omitted`.
 - `ExportedReport::headline` holds the headline that `error_message` held before.
   `error_message` is now the error's own message. The exported structs are
   `#[non_exhaustive]`.
 
 ### Features
+
+- `Report::code` and `ResultExt::code` set a stable code on a report, taking precedence
+  over the error's own code, so reports of standard errors can have one too.
+- `ErasedReport::downcast` recovers the typed report, and `ErasedReport::render` and
+  `ErasedReport::export_with` render and export erased reports directly.
+- `Value` converts from `usize`, `isize`, `u128`, `i128`, `char`, and `Cow<str>`.
+  Messages and suggestions convert from `&String`, `Cow<str>`, and `format_args!`.
+  `whatever!` and `bail!` accept any expression that converts into a message.
+- Log events of `ResultExt::log_error` and its siblings carry the caller's file and line
+  as `code.file.path` and `code.line.number`.
 
 - `ErasedReport` implements `std::error::Error`, with the report's cause or the error's
   source as its source, and reports convert into `Box<dyn std::error::Error + Send +
@@ -28,6 +42,18 @@
   `std::io::Error`, render in full.
 
 ### Fixes
+
+- Reports resolve backtrace symbols only when they are rendered or exported, and an
+  escalated report reuses the backtrace of its cause instead of capturing another one.
+- Rendering escapes control characters in messages, fields, and sources, so text from
+  errors cannot control the terminal.
+- Rendering and export follow at most 256 nested reports, and dropping a report drops
+  its chain of causes iteratively, so a long chain cannot overflow the stack.
+- Non-finite floats in fields serialize as `"NaN"`, `"inf"`, and `"-inf"` instead of
+  `null`, and deserialize again.
+- Erasing a report no longer allocates.
+- Backtrace frame filtering no longer mistakes another crate's `reportify` module for
+  reportify.
 
 - A message annotation no longer hides the error's own message.
 - `catch_unwind` no longer attaches the message, location, or backtrace of an earlier

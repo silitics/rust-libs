@@ -1,6 +1,7 @@
 //! Extension traits for errors and results.
 
 use std::fmt::{Debug, Display};
+use std::panic::Location;
 
 use crate::annotation::{IntoMessage, IntoSuggestion};
 use crate::error::{Error, Whatever};
@@ -98,6 +99,13 @@ pub trait ResultExt<T, Err: Error> {
     /// Returns `Err` exactly when `self` was `Err`.
     fn message(self, message: impl IntoMessage) -> Result<T, Report<Err>>;
 
+    /// Set a stable, machine-readable code on the report, if any. See [`Report::code`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` exactly when `self` was `Err`.
+    fn code(self, code: &'static str) -> Result<T, Report<Err>>;
+
     /// Add a suggestion to the report, if any.
     ///
     /// # Errors
@@ -132,9 +140,11 @@ pub trait ResultExt<T, Err: Error> {
     /// the error has one) are attached as separate `tracing` fields, so a structured
     /// subscriber can filter or group on them without parsing the message text.
     ///
-    /// The event's target is `reportify::ext`, not the caller's module, so filters for
-    /// the caller's module do not apply to it. Log through `tracing` directly where that
-    /// matters, e.g., `tracing::error!("{report:#}")`.
+    /// The caller's file and line are attached as `code.file.path` and
+    /// `code.line.number`, following OpenTelemetry's conventions. The event's target is
+    /// `reportify::ext`, not the caller's module, as `tracing` fixes targets at compile
+    /// time, so filters for the caller's module do not apply to it. Log through `tracing`
+    /// directly where that matters, e.g., `tracing::error!("{report:#}")`.
     fn log_error(self) -> Option<T>;
 
     /// Log the report at warning level, if any, and return the value.
@@ -221,6 +231,11 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
             Ok(value) => Ok(value),
             Err(report) => Err(report.message(message)),
         }
+    }
+
+    #[track_caller]
+    fn code(self, code: &'static str) -> Result<T, Report<E>> {
+        self.report().map_err(|report| report.code(code))
     }
 
     #[track_caller]
@@ -345,6 +360,10 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         }
     }
 
+    fn code(self, code: &'static str) -> Result<T, Report<E>> {
+        self.map_err(|report| report.code(code))
+    }
+
     #[track_caller]
     fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<E>> {
         match self {
@@ -365,13 +384,17 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         self.map_err(|report| report.field_debug(key, value))
     }
 
+    #[track_caller]
     fn log_error(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::error!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
                     "{report:#}"
                 );
                 None
@@ -379,13 +402,17 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         }
     }
 
+    #[track_caller]
     fn log_warning(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::warn!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
                     "{report:#}"
                 );
                 None
@@ -393,13 +420,17 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         }
     }
 
+    #[track_caller]
     fn log_info(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::info!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
                     "{report:#}"
                 );
                 None
@@ -407,6 +438,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         }
     }
 
+    #[track_caller]
     fn ignore(self) {
         let _ = self.log_error();
     }

@@ -16,6 +16,8 @@ use crate::value::Field;
 /// factors.
 #[derive(Debug)]
 pub struct Context {
+    /// Code set on the report, taking precedence over the error's own code.
+    pub(crate) code: Option<&'static str>,
     pub(crate) annotations: Vec<Annotation>,
     pub(crate) fields: Vec<Field>,
     pub(crate) location: SourceLocation,
@@ -26,14 +28,44 @@ pub struct Context {
     pub(crate) factors: Vec<ErasedReport>,
 }
 
+impl Drop for Context {
+    /// Drop the chain of causes iteratively, as dropping a long chain recursively could
+    /// overflow the stack.
+    fn drop(&mut self) {
+        let mut next = self.cause.take();
+        while let Some(mut cause) = next {
+            next = cause.take_cause();
+        }
+    }
+}
+
 impl Context {
     #[track_caller]
     pub(crate) fn capture() -> Self {
+        Self::capture_with(Backtrace::capture())
+    }
+
+    /// Capture the context of a report escalated from `cause`.
+    ///
+    /// The backtrace of the cause covers the escalation, which usually happens a few
+    /// frames above it, so a backtrace is only captured if the cause has none.
+    #[track_caller]
+    pub(crate) fn capture_escalated(cause: &Context) -> Self {
+        Self::capture_with(if cause.has_backtrace() {
+            Backtrace::disabled()
+        } else {
+            Backtrace::capture()
+        })
+    }
+
+    #[track_caller]
+    fn capture_with(backtrace: Backtrace) -> Self {
         Self {
+            code: None,
             annotations: Vec::new(),
             fields: Vec::new(),
             location: SourceLocation::caller(),
-            backtrace: Backtrace::capture(),
+            backtrace,
             #[cfg(feature = "spantrace")]
             spantrace: SpanTrace::capture(),
             cause: None,

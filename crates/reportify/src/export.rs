@@ -1,7 +1,7 @@
 //! Machine-readable export of a [`Report`](crate::Report), with redaction.
 
 use crate::annotation::Annotation;
-use crate::erased::{AnyReport, MAX_SOURCES};
+use crate::erased::{AnyReport, MAX_NESTING, MAX_SOURCES};
 use crate::value::{Value, Visibility};
 
 /// Options controlling machine export.
@@ -193,17 +193,27 @@ pub struct ExportedReport {
     pub cause: Option<Box<ExportedReport>>,
     /// Independent, contributing factors attached to this report, recursively exported.
     pub factors: Vec<ExportedReport>,
+    /// Whether the cause and factors were omitted because the report is nested in 256
+    /// others, so that a long chain cannot overflow the stack.
+    pub nested_omitted: bool,
 }
 
 pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedReport {
-    build_at(node, options, 0)
+    build_at(node, options, 0, 0)
 }
 
-/// Export `node`, reached by following `depth` sources of standard errors.
+/// Export `node`, nested in `nesting` reports and reached by following `depth` sources
+/// of standard errors.
 ///
 /// `depth` counts across erased reports reached as sources, so a cycle through them is
 /// bounded too.
-fn build_at(node: &dyn AnyReport, options: ExportOptions, depth: usize) -> ExportedReport {
+fn build_at(
+    node: &dyn AnyReport,
+    options: ExportOptions,
+    depth: usize,
+    nesting: usize,
+) -> ExportedReport {
+    let nested_omitted = nesting >= MAX_NESTING;
     let context = node.context();
     let erased_error = node.error_as_erased();
     let mut sources = Vec::new();
@@ -231,9 +241,12 @@ fn build_at(node: &dyn AnyReport, options: ExportOptions, depth: usize) -> Expor
         }
     }
     let cause = match (context.cause(), erased_error, source_report) {
-        (Some(cause), _, _) => Some(build_at(cause.node(), options, 0)),
-        (None, Some(erased), _) => Some(build_at(erased.node(), options, depth)),
-        (None, None, Some((erased, followed))) => Some(build_at(erased.node(), options, followed)),
+        _ if nested_omitted => None,
+        (Some(cause), _, _) => Some(build_at(cause.node(), options, 0, nesting + 1)),
+        (None, Some(erased), _) => Some(build_at(erased.node(), options, depth, nesting + 1)),
+        (None, None, Some((erased, followed))) => {
+            Some(build_at(erased.node(), options, followed, nesting + 1))
+        }
         (None, None, None) => None,
     };
     ExportedReport {
@@ -289,10 +302,19 @@ fn build_at(node: &dyn AnyReport, options: ExportOptions, depth: usize) -> Expor
         // An erased report as the error or among the sources is the report it came from,
         // so export it as the cause unless the report has one of its own.
         cause: cause.map(Box::new),
-        factors: context
-            .factors()
-            .iter()
-            .map(|factor| build(factor.node(), options))
-            .collect(),
+        factors: if nested_omitted {
+            Vec::new()
+        } else {
+            context
+                .factors()
+                .iter()
+                .map(|factor| build_at(factor.node(), options, 0, nesting + 1))
+                .collect()
+        },
+        nested_omitted: nested_omitted
+            && (context.cause().is_some()
+                || erased_error.is_some()
+                || source_report.is_some()
+                || !context.factors().is_empty()),
     }
 }

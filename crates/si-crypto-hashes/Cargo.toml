@@ -1,6 +1,6 @@
 [package]
 name = "si-crypto-hashes"
-version = "0.1.3"
+version = "0.2.0"
 description = "Compute, parse, and display cryptographic hash digests, tagged with their algorithm."
 edition = "2024"
 rust-version = "1.88"
@@ -20,7 +20,6 @@ sha2.workspace = true
 serde_json.workspace = true
 
 [features]
-default = ["serde"]
 serde = ["dep:serde"]
 legacy = []
 

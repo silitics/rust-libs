@@ -14,58 +14,40 @@ impl<'de> serde::Deserialize<'de> for HashAlgorithm {
     where
         D: serde::Deserializer<'de>,
     {
-        struct Visitor;
-
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = HashAlgorithm;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("hash algorithm")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                s.parse()
-                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Str(s), &"hash algorithm"))
-            }
-        }
-
-        deserializer.deserialize_str(Visitor)
+        deserializer.deserialize_str(FromStrVisitor("hash algorithm", std::marker::PhantomData))
     }
 }
 
-impl<D: AsRef<[u8]>> serde::Serialize for HashDigest<D> {
+impl serde::Serialize for HashDigest {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        serializer.collect_str(self)
     }
 }
 
-impl<'de, Data: From<Vec<u8>>> serde::Deserialize<'de> for HashDigest<Data> {
+impl<'de> serde::Deserialize<'de> for HashDigest {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        struct Visitor<Data> {
-            _marker: std::marker::PhantomData<Data>,
-        }
+        deserializer.deserialize_str(FromStrVisitor("hash digest", std::marker::PhantomData))
+    }
+}
 
-        impl<Data: From<Vec<u8>>> serde::de::Visitor<'_> for Visitor<Data> {
-            type Value = HashDigest<Data>;
+/// Visitor that parses a string with [`FromStr`](std::str::FromStr).
+struct FromStrVisitor<T>(&'static str, std::marker::PhantomData<T>);
 
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("hash digest")
-            }
+impl<T: std::str::FromStr> serde::de::Visitor<'_> for FromStrVisitor<T> {
+    type Value = T;
 
-            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                s.parse()
-                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Str(s), &"hash digest"))
-            }
-        }
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
 
-        deserializer.deserialize_str(Visitor {
-            _marker: std::marker::PhantomData,
-        })
+    fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+        s.parse()
+            .map_err(|_| E::invalid_value(serde::de::Unexpected::Str(s), &self))
     }
 }

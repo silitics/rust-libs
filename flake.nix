@@ -22,6 +22,7 @@
               git
               mise
               cargo-deny
+              cargo-fuzz
               cargo-hack
               cargo-semver-checks
               curl
@@ -29,6 +30,8 @@
               shellcheck
               clang
             ];
+            # Fuzz targets link libFuzzer, which needs the C++ standard library at runtime.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
           };
         }
       );

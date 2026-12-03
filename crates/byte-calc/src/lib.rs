@@ -51,42 +51,75 @@
 //! ```
 //!
 //!
-//! ## Comparisons
+//! ## Alignment
 //!
-//! Comparisons are supported on the types as well as with [`u64`] integers:
+//! All three types round down or up to a multiple of an alignment, e.g., a partition
+//! start to a multiple of 2048 blocks:
 //!
 //! ```rust
-//! # use byte_calc::{NumBits, NumBytes, NumBlocks};
+//! # use byte_calc::{NumBlocks, NumBytes};
+//! assert_eq!(NumBlocks::new(5000).align_floor(NumBlocks::new(2048)), NumBlocks::new(4096));
+//! assert_eq!(NumBlocks::new(5000).align_ceil(NumBlocks::new(2048)), NumBlocks::new(6144));
+//! assert_eq!(NumBytes::bytes(8193).align_ceil(NumBytes::kibibytes(4)), NumBytes::kibibytes(12));
+//! ```
+//!
+//!
+//! ## Comparisons
+//!
+//! Each type compares with itself and with [`u64`] integers. To compare bits with bytes,
+//! convert one of them first, as comparing them directly would make equality with
+//! integers ambiguous:
+//!
+//! ```rust
+//! # use byte_calc::{NumBits, NumBytes};
 //! assert!(NumBytes::bytes(10) < 20);
 //! assert!(NumBytes::bytes(10) != 0);
 //!
 //! assert_eq!(NumBits::new(5), 5);
 //!
-//! assert_eq!(NumBits::new(16), NumBytes::new(2));
-//! assert!(NumBits::new(15) < NumBytes::new(2));
+//! assert_eq!(NumBits::new(16), NumBytes::new(2).to_bits());
+//! assert!(NumBits::new(15).to_bytes_ceil() == NumBytes::new(2));
 //! ```
 //!
 //!
 //! ## Formatting
 //!
-//! Formatting of byte sizes maximizes the unit while minimizing the integer part towards
-//! one. For example:
+//! Byte sizes are displayed exactly where possible, so that round sizes look the way
+//! people write them. Of the largest decimal unit and the largest binary unit that keep
+//! the integer part at least one, Display uses the one that shows the size exactly with
+//! at most two fractional digits, preferring fewer digits and then the larger unit.
+//! Otherwise, it uses the binary unit with two fractional digits, truncated, not
+//! rounded, so a displayed size never exceeds the actual size:
 //!
 //! ```rust
 //! # use byte_calc::NumBytes;
-//! assert_eq!(NumBytes::mebibytes(128).to_string(), "128MiB");
 //! assert_eq!(NumBytes::gigabytes(1).to_string(), "1GB");
-//! assert_eq!(NumBytes::bytes(1023).to_string(), "1.023kB");
-//! assert_eq!(NumBytes::bytes(1000).to_string(), "1kB");
-//! assert_eq!(NumBytes::bytes(999).to_string(), "999B");
+//! assert_eq!(NumBytes::megabytes(1500).to_string(), "1.5GB");
+//! assert_eq!(NumBytes::mebibytes(128).to_string(), "128MiB");
 //! assert_eq!(NumBytes::bytes(2560).to_string(), "2.5KiB");
+//! assert_eq!(NumBytes::bytes(1_234_567).to_string(), "1.17MiB");
+//! assert_eq!(NumBytes::bytes(1023).to_string(), "1023B");
 //! ```
 //!
-//! The usual formatting syntax can be used to limit the precision:
+//! [`NumBytes::display_decimal`] and [`NumBytes::display_binary`] display one kind of
+//! unit only, e.g., for sizes in a table:
 //!
 //! ```rust
 //! # use byte_calc::NumBytes;
-//! assert_eq!(format!("{:.2}", NumBytes::terabytes(2)), "1.81TiB");
+//! assert_eq!(NumBytes::gigabytes(1).display_binary().to_string(), "953.67MiB");
+//! assert_eq!(NumBytes::bytes(1023).display_decimal().to_string(), "1.02kB");
+//! ```
+//!
+//! The usual formatting syntax sets the number of fractional digits, the width, and the
+//! alignment. A precision also applies when choosing the unit, so it can change the
+//! unit. The alternate form displays the plain number of bytes:
+//!
+//! ```rust
+//! # use byte_calc::NumBytes;
+//! assert_eq!(format!("{:.3}", NumBytes::bytes(1_234_567)), "1.177MiB");
+//! assert_eq!(format!("{:.0}", NumBytes::megabytes(1500)), "1GiB");
+//! assert_eq!(format!("{:>8}", NumBytes::kibibytes(4)), "    4KiB");
+//! assert_eq!(format!("{:#}", NumBytes::kibibytes(4)), "4096");
 //! ```
 //!
 //!
@@ -96,12 +129,13 @@
 //!
 //! ```plain
 //! ⟨byte-size⟩  ::=  ⟨int⟩ [ '.' ⟨int⟩ ] [ ' '* ⟨unit⟩ ]
-//! ⟨int⟩  ::=  [0-9_]+
+//! ⟨int⟩  ::=  [0-9_]* [0-9] [0-9_]*
 //! ⟨unit⟩ ::=  'B' | 'K' … 'E' | 'kB' … 'EB' | 'KiB' … 'EiB' (case-insensitive)
 //! ```
 //!
 //! The units (`K` ... `E`) are interpreted as binary units (`KiB` ...  `EiB`). Generally,
-//! unit parsing is case-insensitive.
+//! unit parsing is case-insensitive. Fractions convert to whole bytes rounding down, so
+//! `1.5B` is one byte.
 //!
 //! ```rust
 //! # use core::str::FromStr;
@@ -129,10 +163,15 @@
 //! ## Serialization and Deserialization
 //!
 //! By enabling the `serde` feature, [`NumBits`], [`NumBytes`], and [`NumBlocks`] can be
-//! serialized and deserialized. All tree types always serialize as [`u64`] integers.
+//! serialized and deserialized. All three types serialize as [`u64`] integers.
 //! Deserialization of [`NumBytes`] is also supported from strings.
 
 pub mod errors;
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 use crate::errors::{ArithmeticError, ByteUnitParseError, NumBytesParseError};
 
@@ -164,6 +203,50 @@ macro_rules! define_types {
                 )]
                 pub const fn new(raw: u64) -> Self {
                     Self { raw }
+                }
+
+                #[doc = concat!("Zero ", $type, ".")]
+                pub const ZERO: Self = Self::new(0);
+
+                /// Round down to a multiple of `align`.
+                ///
+                /// # Panics
+                ///
+                /// Panics if `align` is zero.
+                #[must_use]
+                pub const fn align_floor(self, align: Self) -> Self {
+                    assert!(align.raw != 0, "alignment is zero");
+                    Self::new(self.raw - self.raw % align.raw)
+                }
+
+                /// Round up to a multiple of `align`.
+                ///
+                /// # Panics
+                ///
+                /// Panics if `align` is zero or the result does not fit into [`u64`].
+                #[must_use]
+                pub const fn align_ceil(self, align: Self) -> Self {
+                    match self.checked_align_ceil(align) {
+                        Ok(value) => value,
+                        Err(ArithmeticError::DivisionByZero) => panic!("alignment is zero"),
+                        Err(_) => panic!(concat!("overflow aligning ", $type)),
+                    }
+                }
+
+                /// Checked rounding up to a multiple of `align`.
+                ///
+                /// # Errors
+                ///
+                /// Returns [`ArithmeticError::DivisionByZero`] if `align` is zero and
+                /// [`ArithmeticError::Overflow`] if the result does not fit into [`u64`].
+                pub const fn checked_align_ceil(self, align: Self) -> Result<Self, ArithmeticError> {
+                    if align.raw == 0 {
+                        return Err(ArithmeticError::DivisionByZero);
+                    }
+                    match self.raw.checked_next_multiple_of(align.raw) {
+                        Some(raw) => Ok(Self::new(raw)),
+                        None => Err(ArithmeticError::Overflow),
+                    }
                 }
 
                 /// Saturating subtraction.
@@ -458,34 +541,7 @@ impl From<NumBytes> for NumBits {
     }
 }
 
-impl PartialEq<NumBits> for NumBytes {
-    fn eq(&self, other: &NumBits) -> bool {
-        self.to_bits() == *other
-    }
-}
-
-impl PartialEq<NumBytes> for NumBits {
-    fn eq(&self, other: &NumBytes) -> bool {
-        *self == other.to_bits()
-    }
-}
-
-impl PartialOrd<NumBits> for NumBytes {
-    fn partial_cmp(&self, other: &NumBits) -> Option<core::cmp::Ordering> {
-        self.to_bits().partial_cmp(other)
-    }
-}
-
-impl PartialOrd<NumBytes> for NumBits {
-    fn partial_cmp(&self, other: &NumBytes) -> Option<core::cmp::Ordering> {
-        self.partial_cmp(&other.to_bits())
-    }
-}
-
 impl NumBytes {
-    /// Zero bytes.
-    pub const ZERO: Self = Self::new(0);
-
     /// Construct [`NumBytes`] from the provided raw number of bytes, panicking with
     /// `msg` if `n` does not fit into a [`u64`] (only possible if `usize` is wider than
     /// 64 bits). Use [`NumBytes::try_from`] instead to handle this without panicking.
@@ -540,26 +596,6 @@ impl NumBytes {
         NumBlocks::new(self.raw.div_ceil(block_size.raw))
     }
 
-    /// Align the number of bytes to the next multiple of the block size rounding down.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `block_size` is zero.
-    #[must_use]
-    pub const fn align_blocks_floor(self, block_size: NumBytes) -> NumBytes {
-        self.to_blocks_floor(block_size).to_bytes(block_size)
-    }
-
-    /// Align the number of bytes to the next multiple of the block size rounding up.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `block_size` is zero.
-    #[must_use]
-    pub const fn align_blocks_ceil(self, block_size: NumBytes) -> NumBytes {
-        self.to_blocks_ceil(block_size).to_bytes(block_size)
-    }
-
     /// Convert the number of bytes to [`usize`], panicking with `msg` if it does not
     /// fit. Use [`TryFrom`]/[`TryInto`] instead to handle this without panicking, e.g.,
     /// for a size read from untrusted input.
@@ -583,17 +619,121 @@ impl NumBytes {
         (whole, fractional)
     }
 
-    /// Unit to use when displaying the number.
+    /// Unit that [`Display`](core::fmt::Display) uses without an explicit precision.
+    ///
+    /// Of the largest decimal unit and the largest binary unit that are not larger than
+    /// the number, this is the one that displays the number exactly with at most two
+    /// fractional digits, preferring fewer digits and then the larger unit. If neither
+    /// does, it is the binary unit.
     #[must_use]
     pub const fn display_unit(self) -> ByteUnit {
+        self.display_unit_with_precision(DEFAULT_PRECISION)
+    }
+
+    /// Display the number with decimal units, such as `MB`, only.
+    #[must_use]
+    pub const fn display_decimal(self) -> DisplayDecimal {
+        DisplayDecimal(self)
+    }
+
+    /// Display the number with binary units, such as `MiB`, only.
+    #[must_use]
+    pub const fn display_binary(self) -> DisplayBinary {
+        DisplayBinary(self)
+    }
+
+    /// Unit that displays the number exactly with at most `precision` fractional digits,
+    /// as described for [`NumBytes::display_unit`].
+    const fn display_unit_with_precision(self, precision: u32) -> ByteUnit {
+        let binary = self.largest_unit(false);
+        let decimal = self.largest_unit(true);
+        let binary_digits = self.exact_fraction_digits(binary, precision);
+        let decimal_digits = self.exact_fraction_digits(decimal, precision);
+        let prefer_decimal = match (binary_digits, decimal_digits) {
+            (Some(binary_digits), Some(decimal_digits)) => {
+                decimal_digits < binary_digits
+                    || (decimal_digits == binary_digits
+                        && decimal.num_bytes().raw > binary.num_bytes().raw)
+            }
+            (None, Some(_)) => true,
+            (_, None) => false,
+        };
+        if prefer_decimal { decimal } else { binary }
+    }
+
+    /// Number of fractional digits that display the number exactly in `unit`, if it is
+    /// at most `precision`.
+    const fn exact_fraction_digits(self, unit: ByteUnit, precision: u32) -> Option<u32> {
+        let unit_bytes = unit.num_bytes().raw as u128;
+        let mut remainder = self.raw as u128 % unit_bytes;
+        let mut digits = 0;
+        while remainder != 0 {
+            if digits == precision {
+                return None;
+            }
+            remainder = remainder * 10 % unit_bytes;
+            digits += 1;
+        }
+        Some(digits)
+    }
+
+    /// Largest binary or decimal unit that is not larger than the number.
+    const fn largest_unit(self, decimal: bool) -> ByteUnit {
         let mut unit_idx = ByteUnit::UNITS.len() - 1;
         while unit_idx > 0 {
-            if ByteUnit::UNITS[unit_idx].num_bytes().raw <= self.raw {
+            let unit_bytes = ByteUnit::UNITS[unit_idx].num_bytes().raw;
+            // Binary units are powers of two, decimal units are not.
+            if unit_bytes.is_power_of_two() != decimal && unit_bytes <= self.raw {
                 break;
             }
             unit_idx -= 1;
         }
         ByteUnit::UNITS[unit_idx]
+    }
+
+    /// Write the number in the given unit, padded according to the formatter's options.
+    fn fmt_with_unit(self, f: &mut core::fmt::Formatter<'_>, unit: ByteUnit) -> core::fmt::Result {
+        use core::fmt::Write;
+        // `u64::MAX` bytes with 19 fractional digits and a unit take 44 characters.
+        let mut buffer = StackString::<48>::new();
+        let (whole, fractional) = self.split_fractional(unit);
+        write!(buffer, "{whole}")?;
+        // The `min` bounds the precision by `base10_fractional_digits()` (at most 19)
+        // before casting down to `u32`, so the cast never truncates.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "bounded above by base10_fractional_digits(), which fits into u32"
+        )]
+        let precision = f
+            .precision()
+            .unwrap_or(DEFAULT_PRECISION as usize)
+            .min(unit.base10_fractional_digits() as usize) as u32;
+        if !matches!(unit, ByteUnit::Byte) && precision > 0 {
+            let fractional_base = 10u64.pow(precision);
+            // Convert the fractional part to base 10, truncating it to the precision. The
+            // computation uses 128-bit integers to prevent overflows. `fractional` is a
+            // remainder of `unit.num_bytes()`, so the result is strictly less than
+            // `fractional_base`, which fits into `u64`.
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "bounded above by fractional_base, which fits into u64"
+            )]
+            let mut fractional_value = (u128::from(fractional) * u128::from(fractional_base)
+                / u128::from(unit.num_bytes().raw)) as u64;
+            let mut digits = precision as usize;
+            if f.precision().is_none() {
+                // Without an explicit precision, trailing zeros carry no information.
+                while digits > 0 && fractional_value.is_multiple_of(10) {
+                    fractional_value /= 10;
+                    digits -= 1;
+                }
+            }
+            if digits > 0 {
+                write!(buffer, ".{fractional_value:0digits$}")?;
+            }
+        }
+        buffer.write_str(unit.as_str())?;
+        pad(f, buffer.as_str())
     }
 
     /// Parse a byte size string.
@@ -612,53 +752,30 @@ impl NumBytes {
     ///
     /// Returns [`NumBytesParseError`] if `buffer` does not follow the byte size grammar
     /// described at the crate root, or if the parsed value overflows [`u64`].
-    pub const fn parse_ascii(mut buffer: &[u8]) -> Result<NumBytes, NumBytesParseError> {
-        const fn expect_int(
-            buffer: &mut &[u8],
-            truncate: bool,
-        ) -> Result<(u64, u128), NumBytesParseError> {
-            let mut value = 0u64;
-            let mut base = 1;
-            while let Some((head, tail)) = buffer.split_first() {
-                match *head {
-                    b'0'..=b'9' => {
-                        match value.checked_mul(10) {
-                            Some(shifted) => {
-                                let Some(new_value) = shifted.checked_add((*head - b'0') as u64)
-                                else {
-                                    if truncate {
-                                        continue;
-                                    }
-                                    return Err(NumBytesParseError::Overflow);
-                                };
-                                value = new_value;
-                                if value != 0 {
-                                    base *= 10;
-                                }
-                            }
-                            None if !truncate => {
-                                return Err(NumBytesParseError::Overflow);
-                            }
-                            _ => { /* truncate */ }
-                        }
-                    }
-                    b'_' => { /* skip underscores */ }
+    pub const fn parse_ascii(buffer: &[u8]) -> Result<NumBytes, NumBytesParseError> {
+        /// Split a non-empty run of digits and underscores off the front of `buffer`.
+        const fn split_digits(buffer: &[u8]) -> Result<(&[u8], &[u8]), NumBytesParseError> {
+            let mut end = 0;
+            let mut has_digits = false;
+            while end < buffer.len() {
+                match buffer[end] {
+                    b'0'..=b'9' => has_digits = true,
+                    b'_' => {}
                     _ => break,
                 }
-                *buffer = tail;
+                end += 1;
             }
-            if base > 1 {
-                Ok((value, base))
+            if has_digits {
+                Ok(buffer.split_at(end))
             } else {
-                // We expected an integer but there was none.
                 Err(NumBytesParseError::Format)
             }
         }
-        let (whole, _) = const_try!(expect_int(&mut buffer, false));
-        let mut fractional = (0, 1);
+
+        let (whole_digits, mut buffer) = const_try!(split_digits(buffer));
+        let mut fraction_digits: &[u8] = &[];
         if let Some((b'.', tail)) = buffer.split_first() {
-            buffer = tail;
-            fractional = const_try!(expect_int(&mut buffer, true));
+            (fraction_digits, buffer) = const_try!(split_digits(tail));
         }
         while let Some((b' ', tail)) = buffer.split_first() {
             buffer = tail;
@@ -671,89 +788,150 @@ impl NumBytes {
                 Err(_) => return Err(NumBytesParseError::Format),
             }
         };
-        let Some(value) = whole.checked_mul(unit.num_bytes().raw) else {
+        let unit_bytes = unit.num_bytes().raw;
+
+        let mut whole = 0u64;
+        let mut index = 0;
+        while index < whole_digits.len() {
+            if let b'0'..=b'9' = whole_digits[index] {
+                let digit = (whole_digits[index] - b'0') as u64;
+                whole = match whole.checked_mul(10) {
+                    Some(shifted) => match shifted.checked_add(digit) {
+                        Some(value) => value,
+                        None => return Err(NumBytesParseError::Overflow),
+                    },
+                    None => return Err(NumBytesParseError::Overflow),
+                };
+            }
+            index += 1;
+        }
+        let Some(value) = whole.checked_mul(unit_bytes) else {
             return Err(NumBytesParseError::Overflow);
         };
-        let (mut fractional_value, mut fractional_base) = fractional;
-        if fractional_value != 0 && !matches!(unit, ByteUnit::Byte) {
-            let unit_divisor = unit.base10_fractional_divisor() as u128;
-            // Strip insignificant digits.
-            while fractional_base >= unit_divisor {
-                fractional_value /= 10;
-                fractional_base /= 10;
+
+        // The fraction's bytes are `floor(0.d1 d2 … dn × unit_bytes)`. Going from the
+        // last digit to the first, `carry` is the floor of the bytes that the digits from
+        // the current one onwards denote, shifted to start at the current digit:
+        // `floor((d_i × unit_bytes + carry) / 10)`. This is exact for any number of
+        // digits, and `carry` stays below `unit_bytes`, so `d_i × unit_bytes + carry`
+        // stays below `10 × unit_bytes`, which fits into `u128`.
+        let mut carry = 0u128;
+        let mut index = fraction_digits.len();
+        while index > 0 {
+            index -= 1;
+            if let b'0'..=b'9' = fraction_digits[index] {
+                let digit = (fraction_digits[index] - b'0') as u128;
+                carry = (digit * unit_bytes as u128 + carry) / 10;
             }
-            // We carry out the following operations with 128-bit integers to prevent
-            // overflows in intermediate values of the calculation. We need to do those
-            // calculations as `.5` means `1/2` of the unit's value.
-            let fractional_value = fractional_value as u128 * unit_divisor / fractional_base;
-            let unit_value = unit.num_bytes().raw as u128;
-            let fractional_part = fractional_value * unit_value / unit_divisor;
-            // `fractional_part` is a fraction of `unit_value`, so it is strictly less
-            // than `unit_value`, which is at most `1 << 60` (an Exbibyte) and always
-            // fits into `u64`.
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "fractional_part < unit_value <= 1 << 60, which fits into u64"
-            )]
-            let fractional_part = fractional_part as u64;
-            if let Some(value) = value.checked_add(fractional_part) {
-                return Ok(NumBytes::new(value));
-            }
-            return Err(NumBytesParseError::Overflow);
         }
-        Ok(NumBytes::new(value))
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the fraction's bytes are below the unit's bytes, which fit into u64"
+        )]
+        let fraction = carry as u64;
+        match value.checked_add(fraction) {
+            Some(value) => Ok(NumBytes::new(value)),
+            None => Err(NumBytesParseError::Overflow),
+        }
     }
 }
 
 impl core::fmt::Display for NumBytes {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        use core::fmt::Write;
         if f.alternate() {
             return self.raw.fmt(f);
         }
-        let unit = self.display_unit();
-        let (whole, fractional) = self.split_fractional(unit);
-        write!(f, "{whole}")?;
-        // Compute the desired precision limited by the unit. The `min` bounds the
-        // result by `base10_fractional_digits()` (at most ~19) before casting down to
-        // `u32`, so the cast below never truncates even for absurd requested precisions.
+        // The cast never truncates, as precisions beyond 19 digits are bounded first.
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "bounded above by base10_fractional_digits(), which fits into u32"
+            reason = "bounded above by 19, which fits into u32"
         )]
         let precision = f
             .precision()
-            .unwrap_or(usize::MAX)
-            .min(unit.base10_fractional_digits() as usize) as u32;
-        let mut fractional_base = 10u64.pow(precision);
-        // Convert the fractional part to base 10 (required for binary units). We carry
-        // out the computation with 128-bit integers to prevent overflows. This will also
-        // truncate the fractional part to the specified precision.
-        if !matches!(unit, ByteUnit::Byte) {
-            // `fractional` is a remainder of `unit.num_bytes()`, so the product below
-            // divided by `unit.num_bytes()` is strictly less than `fractional_base`,
-            // which is at most `10u64.pow(19)` and always fits into `u64`.
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bounded above by fractional_base, which fits into u64"
-            )]
-            let mut fractional_value = (u128::from(fractional) * u128::from(fractional_base)
-                / u128::from(unit.num_bytes().raw)) as u64;
-            if f.precision().is_some() {
-                f.write_char('.')?;
-                write!(f, "{fractional_value:0p$}", p = precision as usize)?;
-            } else if fractional_value != 0 {
-                f.write_char('.')?;
-                fractional_base /= 10;
-                while fractional_base > 0 && fractional_value > 0 {
-                    let digit = fractional_value / fractional_base;
-                    write!(f, "{digit}")?;
-                    fractional_value %= fractional_base;
-                    fractional_base /= 10;
-                }
-            }
+            .map_or(DEFAULT_PRECISION, |precision| precision.min(19) as u32);
+        self.fmt_with_unit(f, self.display_unit_with_precision(precision))
+    }
+}
+
+/// Displays a [`NumBytes`] with decimal units, such as `MB`, only.
+///
+/// Created by [`NumBytes::display_decimal`].
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayDecimal(NumBytes);
+
+impl core::fmt::Display for DisplayDecimal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt_with_unit(f, self.0.largest_unit(true))
+    }
+}
+
+/// Displays a [`NumBytes`] with binary units, such as `MiB`, only.
+///
+/// Created by [`NumBytes::display_binary`].
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayBinary(NumBytes);
+
+impl core::fmt::Display for DisplayBinary {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt_with_unit(f, self.0.largest_unit(false))
+    }
+}
+
+/// Number of fractional digits displayed when no precision is given.
+const DEFAULT_PRECISION: u32 = 2;
+
+/// Write `s` padded to the formatter's width with its fill and alignment.
+///
+/// [`Formatter::pad`](core::fmt::Formatter::pad) would also truncate `s` to the
+/// precision, which byte sizes use for their fractional digits instead.
+fn pad(f: &mut core::fmt::Formatter<'_>, s: &str) -> core::fmt::Result {
+    use core::fmt::Write;
+    let padding = f.width().unwrap_or(0).saturating_sub(s.chars().count());
+    let (before, after) = match f.align() {
+        Some(core::fmt::Alignment::Right) => (padding, 0),
+        Some(core::fmt::Alignment::Center) => (padding / 2, padding - padding / 2),
+        Some(core::fmt::Alignment::Left) | None => (0, padding),
+    };
+    let fill = f.fill();
+    for _ in 0..before {
+        f.write_char(fill)?;
+    }
+    f.write_str(s)?;
+    for _ in 0..after {
+        f.write_char(fill)?;
+    }
+    Ok(())
+}
+
+/// Fixed-capacity string for formatting without allocation.
+struct StackString<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackString<N> {
+    fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
         }
-        f.write_str(unit.as_str())
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len])
+            .expect("only complete UTF-8 strings are written")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for StackString<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        if end > N {
+            return Err(core::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
     }
 }
 
@@ -902,11 +1080,6 @@ macro_rules! define_units {
                         Self::$name => (Self::$name.num_bytes().raw * 10 - 1).ilog10(),
                     )*
                 }
-            }
-
-            /// The base-10 divisor of the fractional part.
-            const fn base10_fractional_divisor(self) -> u64 {
-                10u64.pow(self.base10_fractional_digits())
             }
         }
 
@@ -1078,10 +1251,16 @@ const fn checked_usize_from_u128(value: u128) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
+    use std::format;
+    use std::string::ToString;
+
     use super::*;
 
+    /// Byte units order by their number of bytes.
     #[test]
-    pub fn test_byte_unit_order() {
+    fn byte_units_order_by_size() {
         let mut unit_iter = ByteUnit::UNITS.iter().peekable();
         while let Some(this) = unit_iter.next() {
             if let Some(next) = unit_iter.peek() {
@@ -1090,16 +1269,85 @@ mod tests {
         }
     }
 
+    /// Verifies that sizes are displayed in a unit that shows them exactly if one does,
+    /// and in the largest binary unit otherwise.
     #[test]
-    pub fn test_byte_display_unit() {
-        assert_eq!(NumBytes::new(0).display_unit(), ByteUnit::Byte);
+    fn display_prefers_exact_units() {
+        for (bytes, displayed) in [
+            (0, "0B"),
+            (1023, "1023B"),
+            (1500, "1.5kB"),
+            (2560, "2.5KiB"),
+            (4000, "4kB"),
+            (4096, "4KiB"),
+            (999_999, "976.56KiB"),
+            (1_000_000, "1MB"),
+            (1_024_000, "1000KiB"),
+            (1_234_567, "1.17MiB"),
+            (1_000_000_000, "1GB"),
+            (1_050_000_000, "1.05GB"),
+            (1_073_741_824, "1GiB"),
+            (1_500_000_000, "1.5GB"),
+            (2_684_354_560, "2.5GiB"),
+        ] {
+            assert_eq!(NumBytes::new(bytes).to_string(), displayed, "{bytes}");
+        }
         for unit in ByteUnit::UNITS {
             assert_eq!(unit.num_bytes().display_unit(), *unit);
         }
+        assert_eq!(
+            NumBytes::megabytes(1).display_binary().to_string(),
+            "976.56KiB"
+        );
+        assert_eq!(
+            NumBytes::mebibytes(1).display_decimal().to_string(),
+            "1.04MB"
+        );
     }
 
+    /// Verifies that zero, leading fractional zeros, and overlong fractions parse
+    /// correctly.
     #[test]
-    pub fn test_base10_fractional_digits() {
+    fn parse_handles_zeros_and_long_fractions() {
+        assert_eq!(NumBytes::parse_str("0"), Ok(NumBytes::new(0)));
+        assert_eq!(NumBytes::parse_str("0B"), Ok(NumBytes::new(0)));
+        assert_eq!(NumBytes::parse_str("0.5MiB"), Ok(NumBytes::kibibytes(512)));
+        assert_eq!(NumBytes::parse_str("1.05KiB"), Ok(NumBytes::bytes(1075)));
+        assert_eq!(NumBytes::parse_str("0.05MiB"), Ok(NumBytes::bytes(52428)));
+        assert_eq!(
+            NumBytes::parse_str("1.000000000000000000000000000001MiB"),
+            Ok(NumBytes::mebibytes(1))
+        );
+        assert_eq!(NumBytes::parse_str("_"), Err(NumBytesParseError::Format));
+        assert_eq!(NumBytes::parse_str(".5K"), Err(NumBytesParseError::Format));
+        assert_eq!(
+            NumBytes::parse_str("18446744073709551616"),
+            Err(NumBytesParseError::Overflow)
+        );
+    }
+
+    /// Verifies that displayed sizes truncate to the precision and honor padding.
+    #[test]
+    fn display_truncates_and_pads() {
+        assert_eq!(NumBytes::bytes(1536 + 1023).to_string(), "2.49KiB");
+        assert_eq!(format!("{:.0}", NumBytes::bytes(1536)), "1KiB");
+        assert_eq!(format!("{:.3}", NumBytes::bytes(1536)), "1.500KiB");
+        assert_eq!(format!("{:<7}|", NumBytes::bytes(1536)), "1.5KiB |");
+        assert_eq!(format!("{:^8}", NumBytes::bytes(1536)), " 1.5KiB ");
+        assert_eq!(NumBytes::new(u64::MAX).to_string(), "15.99EiB");
+        assert_eq!(
+            format!("{:.19}", NumBytes::new(u64::MAX)),
+            "18.446744073709551615EB"
+        );
+        assert_eq!(
+            format!("{:.19}", NumBytes::new(u64::MAX).display_binary()),
+            "15.9999999999999999991EiB"
+        );
+    }
+
+    /// Each unit has as many fractional digits as its number of bytes needs.
+    #[test]
+    fn base10_fractional_digits_match_unit_sizes() {
         assert_eq!(ByteUnit::Byte.base10_fractional_digits(), 0);
         assert_eq!(ByteUnit::Kilobyte.base10_fractional_digits(), 3);
         assert_eq!(ByteUnit::Kibibyte.base10_fractional_digits(), 4);
@@ -1107,6 +1355,7 @@ mod tests {
         assert_eq!(ByteUnit::Exbibyte.base10_fractional_digits(), 19);
     }
 
+    /// Checked addition reports overflow.
     #[test]
     fn checked_add_reports_overflow() {
         assert_eq!(NumBytes::new(1).checked_add(2u64), Ok(NumBytes::new(3)));
@@ -1116,6 +1365,7 @@ mod tests {
         );
     }
 
+    /// Checked subtraction reports underflow.
     #[test]
     fn checked_sub_reports_underflow() {
         assert_eq!(NumBytes::new(3).checked_sub(2u64), Ok(NumBytes::new(1)));
@@ -1125,6 +1375,7 @@ mod tests {
         );
     }
 
+    /// Checked multiplication reports overflow.
     #[test]
     fn checked_mul_reports_overflow() {
         assert_eq!(NumBytes::new(2).checked_mul(3u64), Ok(NumBytes::new(6)));
@@ -1134,6 +1385,7 @@ mod tests {
         );
     }
 
+    /// Checked division reports division by zero.
     #[test]
     fn checked_div_reports_division_by_zero() {
         assert_eq!(NumBytes::new(6).checked_div(2u64), Ok(NumBytes::new(3)));
@@ -1143,6 +1395,7 @@ mod tests {
         );
     }
 
+    /// Converting from and to `usize` with `expect_*` round-trips.
     #[test]
     fn expect_from_usize_round_trips_expect_usize() {
         let bytes = NumBytes::expect_from_usize(5, "test value always fits");
@@ -1150,10 +1403,97 @@ mod tests {
         assert_eq!(bytes.expect_usize("test value always fits"), 5);
     }
 
+    /// Converting from and to `usize` with `TryFrom` round-trips.
     #[test]
     fn try_from_usize_and_back_round_trip() {
         let bytes = NumBytes::try_from(5usize).expect("5 always fits into u64");
         assert_eq!(bytes, NumBytes::new(5));
         assert_eq!(usize::try_from(bytes).expect("5 always fits into usize"), 5);
+    }
+
+    /// Alignment rounds to multiples and reports a zero alignment and overflow.
+    #[test]
+    fn align_rounds_to_multiples() {
+        let align = NumBlocks::new(2048);
+        assert_eq!(NumBlocks::new(0).align_floor(align), NumBlocks::ZERO);
+        assert_eq!(NumBlocks::new(0).align_ceil(align), NumBlocks::ZERO);
+        assert_eq!(
+            NumBlocks::new(4096).align_floor(align),
+            NumBlocks::new(4096)
+        );
+        assert_eq!(NumBlocks::new(4096).align_ceil(align), NumBlocks::new(4096));
+        assert_eq!(
+            NumBlocks::new(4097).align_floor(align),
+            NumBlocks::new(4096)
+        );
+        assert_eq!(NumBlocks::new(4097).align_ceil(align), NumBlocks::new(6144));
+        assert_eq!(
+            NumBytes::new(u64::MAX).checked_align_ceil(NumBytes::new(2)),
+            Err(ArithmeticError::Overflow)
+        );
+        assert_eq!(
+            NumBits::new(1).checked_align_ceil(NumBits::ZERO),
+            Err(ArithmeticError::DivisionByZero)
+        );
+        assert_eq!(
+            NumBytes::new(u64::MAX).align_floor(NumBytes::new(2)),
+            NumBytes::new(u64::MAX - 1)
+        );
+    }
+
+    /// Alignment to zero panics instead of returning a nonsensical value.
+    #[test]
+    #[should_panic(expected = "alignment is zero")]
+    fn align_floor_to_zero_panics() {
+        let _ = NumBytes::new(1).align_floor(NumBytes::ZERO);
+    }
+
+    /// Long runs of zeros parse without overflowing the digit counters.
+    #[test]
+    fn parse_accepts_long_runs_of_zeros() {
+        let zeros = "0".repeat(64);
+        assert_eq!(
+            NumBytes::parse_str(&format!("{zeros}1KiB")),
+            Ok(NumBytes::kibibytes(1))
+        );
+        assert_eq!(
+            NumBytes::parse_str(&format!("1.{zeros}5KiB")),
+            Ok(NumBytes::kibibytes(1))
+        );
+        assert_eq!(
+            NumBytes::parse_str(&format!("1.5{zeros}KiB")),
+            Ok(NumBytes::bytes(1536))
+        );
+    }
+
+    /// Fractions convert to bytes exactly, however many digits they have.
+    #[test]
+    fn parse_converts_fractions_exactly() {
+        assert_eq!(
+            NumBytes::parse_str("0.0009765625KiB"),
+            Ok(NumBytes::bytes(1))
+        );
+        assert_eq!(
+            NumBytes::parse_str("0.0009765624KiB"),
+            Ok(NumBytes::bytes(0))
+        );
+        assert_eq!(NumBytes::parse_str("1.5"), Ok(NumBytes::bytes(1)));
+        assert_eq!(
+            NumBytes::parse_str("0.999999999999999999999999EiB"),
+            Ok(NumBytes::new((1 << 60) - 1))
+        );
+        assert_eq!(
+            NumBytes::parse_str("15.999999999999999999EiB"),
+            Ok(NumBytes::new(u64::MAX - 1))
+        );
+        assert_eq!(
+            NumBytes::parse_str("16EiB"),
+            Err(NumBytesParseError::Overflow)
+        );
+        assert_eq!(NumBytes::parse_str("1."), Err(NumBytesParseError::Format));
+        assert_eq!(
+            NumBytes::parse_str(".5KiB"),
+            Err(NumBytesParseError::Format)
+        );
     }
 }

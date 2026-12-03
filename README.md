@@ -24,6 +24,7 @@ mise run check         # Formatting, lints, docs, dependencies, and every featur
 mise run test          # Tests on the pinned nightly and on stable Rust.
 mise run check:msrv    # Every feature with each crate's minimum Rust version.
 mise run check:semver  # API changes against the latest releases on crates.io.
+mise run fuzz          # Every fuzz target for 30 seconds, or FUZZ_SECONDS.
 ```
 
 Mise supplies the pinned nightly toolchain, and the tasks enter the Nix environment for

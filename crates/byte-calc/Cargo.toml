@@ -1,11 +1,13 @@
 [package]
 name = "byte-calc"
-version = "0.2.0"
-description = "Helper crate to work with bit, byte, and block sizes."
-edition = "2021"
+version = "0.3.0"
+description = "Calculate with numbers of bits, bytes, and blocks, and format and parse byte sizes."
+edition = "2024"
+rust-version = "1.87"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 keywords = ["bytes", "size", "no-std"]
 categories = ["no-std", "value-formatting"]
 

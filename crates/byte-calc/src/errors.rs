@@ -1,7 +1,7 @@
 //! Error types.
 
 /// Unable to parse byte unit.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteUnitParseError;
 
 impl core::fmt::Display for ByteUnitParseError {
@@ -13,7 +13,7 @@ impl core::fmt::Display for ByteUnitParseError {
 impl core::error::Error for ByteUnitParseError {}
 
 /// Unable to parse number of bytes.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumBytesParseError {
     /// The string is not a number of bytes, optionally followed by a unit.
     Format,

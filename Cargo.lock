@@ -1547,12 +1547,14 @@ version = "0.1.5"
 dependencies = [
  "clap",
  "console",
+ "log",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "tracing",
  "tracing-error",
+ "tracing-log",
  "tracing-opentelemetry",
  "tracing-subscriber",
 ]

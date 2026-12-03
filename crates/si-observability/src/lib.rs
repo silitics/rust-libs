@@ -27,9 +27,9 @@
 //! Additional configurations can be [applied][Initializer::apply] to the [`Initializer`]
 //! via the sealed [`Configuration`] trait.
 //!
-//! Upon initialization, the [`Initializer`] returns a [`FinalizeGuard`] which must be
-//! kept around for the lifetime of the application. When dropped, this guard will cleanup
-//! resources and flush internal buffers, e.g., containing logs.
+//! Upon initialization, the [`Initializer`] returns a [`FinalizeGuard`], which the
+//! application keeps until it exits. Dropping the guard flushes the traces and logs that
+//! wait for export via OTLP.
 //!
 //!
 //! ## Logging to Stderr
@@ -124,7 +124,6 @@ use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter, format};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 mod sealed;
@@ -137,7 +136,7 @@ pub struct ReadmeDoctests;
 #[cfg(feature = "clap4")]
 pub mod clap4;
 
-#[cfg(feature = "otlp")]
+#[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
 mod otlp;
 
 /// Observability initializer.
@@ -156,9 +155,9 @@ pub struct Initializer {
 
 impl Initializer {
     /// Create a new [`Initializer`] with the given environment variable prefix.
-    pub fn new(env_var_prefix: &str) -> Self {
+    pub fn new(env_var_prefix: impl Into<String>) -> Self {
         Self {
-            env_var_prefix: env_var_prefix.to_owned(),
+            env_var_prefix: env_var_prefix.into(),
             stderr_default_level: LevelFilter::INFO,
             stderr_logging_format: None,
             stderr_writer: StderrWriter::new(io::stderr),
@@ -203,6 +202,9 @@ impl Initializer {
 
     /// Initialize observability functionality.
     ///
+    /// Also forwards records of the `log` crate to `tracing`, unless the application has
+    /// already set a `log` logger, which does not make initialization fail.
+    ///
     /// # Errors
     ///
     /// Fails if a global `tracing` subscriber has already been set.
@@ -245,16 +247,25 @@ impl Initializer {
         #[cfg(feature = "span-traces")]
         let registry = registry.with(tracing_error::ErrorLayer::default());
 
-        #[cfg(feature = "otlp")]
+        #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
         let (registry, otlp_guard) = {
             let (otlp_layer, otlp_guard) = otlp::setup_otlp_layer(&self);
             (registry.with(otlp_layer), otlp_guard)
         };
 
-        registry.try_init().map_err(InitError)?;
+        tracing::subscriber::set_global_default(registry).map_err(InitError)?;
+        // Forward records of the `log` crate, unless the application already set another
+        // logger, which does not make initialization fail, as the subscriber is set.
+        let max_level = tracing_log::AsLog::as_log(&LevelFilter::current());
+        if let Err(error) = tracing_log::LogTracer::builder()
+            .with_max_level(max_level)
+            .init()
+        {
+            tracing::debug!(%error, "unable to forward `log` records to `tracing`");
+        }
 
         Ok(FinalizeGuard {
-            #[cfg(feature = "otlp")]
+            #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
             _otlp_guard: otlp_guard,
         })
     }
@@ -262,7 +273,7 @@ impl Initializer {
 
 /// Error initializing observability functionality.
 #[derive(Debug)]
-pub struct InitError(tracing_subscriber::util::TryInitError);
+pub struct InitError(tracing::subscriber::SetGlobalDefaultError);
 
 impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -358,16 +369,20 @@ where
     }
 }
 
-/// Finalization guard.
+/// Finalization guard, returned by [`Initializer::init`].
+///
+/// Dropping the guard flushes the traces and logs that wait for export via OTLP. The
+/// subscriber stays installed, as it is global, so the exporters keep running until the
+/// process exits.
 #[derive(Debug)]
 #[must_use]
 pub struct FinalizeGuard {
-    #[cfg(feature = "otlp")]
+    #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
     _otlp_guard: otlp::FinalizeGuard,
 }
 
 impl FinalizeGuard {
-    /// Finalize everything by dropping the guard.
+    /// Flush the traces and logs that wait for export via OTLP, like dropping the guard.
     pub fn finalize(self) {
         drop(self);
     }

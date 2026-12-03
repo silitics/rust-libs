@@ -1,5 +1,5 @@
 //! Export of traces and logs via OTLP over HTTP.
-#![cfg(feature = "otlp")]
+#![cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -14,9 +14,9 @@ const CHILD: &str = "SI_OBSERVABILITY_OTLP_CHILD";
 /// Environment variable prefix of the exporting child process.
 const PREFIX: &str = "SI_OBSERVABILITY_OTLP_TEST";
 
-/// Verifies that traces and logs reach an OTLP endpoint and that finalizing flushes
-/// them. The export runs in a child process, as it configures itself from the
-/// environment and installs a global subscriber.
+/// Verifies that traces and logs reach an OTLP endpoint, if their features are enabled,
+/// and that finalizing flushes them. The export runs in a child process, as it configures
+/// itself from the environment and installs a global subscriber.
 #[test]
 fn traces_and_logs_are_exported() {
     if std::env::var_os(CHILD).is_some() {
@@ -42,8 +42,13 @@ fn traces_and_logs_are_exported() {
         .expect("the child process starts");
     assert!(status.success(), "the child process failed");
     let paths = received.try_iter().collect::<Vec<_>>();
-    assert!(paths.iter().any(|path| path == "/v1/traces"), "{paths:?}");
-    assert!(paths.iter().any(|path| path == "/v1/logs"), "{paths:?}");
+    let exported = |signal: &str| paths.iter().any(|path| *path == format!("/v1/{signal}"));
+    assert_eq!(
+        exported("traces"),
+        cfg!(feature = "otlp-traces"),
+        "{paths:?}"
+    );
+    assert_eq!(exported("logs"), cfg!(feature = "otlp-logs"), "{paths:?}");
 }
 
 /// Emit a span and an event, and flush them by finalizing.

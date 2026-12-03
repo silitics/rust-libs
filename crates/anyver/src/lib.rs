@@ -62,8 +62,9 @@
 //! as in `v1.2`, is not part of the grammar. Debian versions use `~` for prereleases
 //! and `-` for package revisions. To convert `1:2.27~rc1-3`, for example, replace `~`
 //! with `-`, keep the package revision as build metadata, and drop the epoch `1:`,
-//! which gives `2.27-rc1+3`. Dropping the epoch is only safe if all compared versions
-//! share it.
+//! which gives `2.27-rc1+3`. This loses parts of Debian's ordering: precedence ignores
+//! build metadata, so package revisions such as `2.27-3` and `2.27-4` compare as equal,
+//! and dropping the epoch is only safe if all compared versions share it.
 //!
 //! ## Precedence
 //!
@@ -1116,6 +1117,11 @@ where
     let input = String::deserialize(deserializer)?;
     input.parse().map_err(serde::de::Error::custom)
 }
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {

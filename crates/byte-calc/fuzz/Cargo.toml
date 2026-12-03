@@ -2,8 +2,11 @@
 name = "byte-calc-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2021"
-license.workspace = true
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Not part of the main workspace, as fuzzing needs a nightly toolchain and libFuzzer.
+[workspace]
 
 [package.metadata]
 cargo-fuzz = true

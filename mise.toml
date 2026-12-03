@@ -36,6 +36,11 @@ shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
 description = "Check published crates for changes that their versions do not allow."
 run = "bash \"{{config_root}}/scripts/check-semver.sh\""
 
+[tasks."fuzz"]
+shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
+description = "Run every fuzz target for 30 seconds, or FUZZ_SECONDS if set."
+run = "bash \"{{config_root}}/scripts/fuzz.sh\""
+
 [tasks."fmt"]
 shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
 description = "Format Rust and TOML."

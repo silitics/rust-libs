@@ -1,0 +1,22 @@
+[package]
+name = "si-fs"
+version = "0.1.0"
+description = "Replace files atomically and durably, so that a crash leaves either the old or the new content."
+edition = "2024"
+rust-version = "1.85"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["atomic", "file", "durable", "fsync", "filesystem"]
+categories = ["filesystem"]
+
+[dependencies]
+tempfile.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

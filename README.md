@@ -12,6 +12,7 @@ accept any contributions other than bug fixes**.
 | [`byte-calc`](crates/byte-calc) | Calculate with numbers of bits, bytes, and blocks. |
 | [`reportify`](crates/reportify) | Report errors with structured context, causes, and backtraces. |
 | [`si-crypto-hashes`](crates/si-crypto-hashes) | Compute, parse, and display cryptographic hash digests. |
+| [`si-fs`](crates/si-fs) | Replace files atomically and durably. |
 | [`si-observability`](crates/si-observability) | Set up logging, tracing, and OTLP export for applications. |
 
 ## Development

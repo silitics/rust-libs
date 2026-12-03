@@ -245,6 +245,12 @@ impl<E: Error> Report<E> {
     /// happens a few frames above where that backtrace was captured, so it already covers
     /// the escalation, and the new report's location records where it happened.
     ///
+    /// The check cannot tell asynchronous tasks apart, nor a later escalation from one a
+    /// few frames above. A report escalated in another task on the same thread, e.g.,
+    /// after awaiting a `JoinHandle` or receiving the report over a channel, or long
+    /// after it was created, has its location but no backtrace of its own. The nearest
+    /// backtrace is then in its chain of causes.
+    ///
     /// ```
     /// use reportify::{new_whatever_type, Report, Whatever};
     ///

@@ -126,10 +126,11 @@
 //! the other. This needs the `backtrace` feature; without it, a captured backtrace
 //! renders unfiltered.
 //!
-//! Rendering escapes control characters other than line breaks and tabs, and
-//! bidirectional formatting characters, wherever they occur, including in backtraces and
-//! span traces. Text from an error therefore cannot control the terminal or disguise the
-//! rest of the report. Export keeps all text as it is.
+//! Rendering, including `Display`, escapes control characters other than line breaks and
+//! tabs, and bidirectional overrides and isolates, wherever they occur, including in
+//! backtraces and span traces. Text from an error therefore cannot control the terminal
+//! or reorder the rest of the report. Bidirectional marks, which right-to-left text
+//! needs, are kept. Export keeps all text as it is.
 //!
 //! Backtrace symbols are resolved when a report is first rendered or exported, not when
 //! it is created. A frame in a library that was unloaded in between, e.g., with

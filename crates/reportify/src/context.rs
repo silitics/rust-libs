@@ -134,6 +134,10 @@ impl Context {
 
     /// Captured backtrace, if backtraces are enabled (`RUST_LIB_BACKTRACE=1`, or else
     /// `RUST_BACKTRACE=1`).
+    ///
+    /// An escalated report usually has none, as the backtrace of its chain of causes
+    /// already covers the escalation. See [`Report::escalate`](crate::Report::escalate).
+    /// Walk the [`cause`](Context::cause)s to find the nearest one.
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
         &self.backtrace

@@ -50,8 +50,8 @@
 - Reports resolve backtrace symbols only when they are rendered or exported, and an
   escalated report captures a backtrace only if its chain of causes has none or the
   nearest one is from another thread.
-- Rendering escapes control characters and bidirectional formatting characters in all
-  text it writes, so text from errors can neither control the terminal nor disguise the
+- Rendering escapes control characters and bidirectional overrides and isolates in all
+  text it writes, so text from errors can neither control the terminal nor reorder the
   report.
 - Rendering and export follow at most 256 nested reports, and dropping a report drops
   its chain of causes iteratively, so a long chain cannot overflow the stack.

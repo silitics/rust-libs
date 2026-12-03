@@ -27,7 +27,10 @@ pub trait Error: 'static + Send + Sync + Debug {
         None
     }
 
-    /// Name of this error type.
+    /// Name of this error type, for diagnostics.
+    ///
+    /// Defaults to [`std::any::type_name`], whose output may change between compiler
+    /// versions. Use [`Error::code`] to identify errors programmatically.
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }

@@ -408,8 +408,11 @@ pub(crate) fn resolve_wrap_width(wrap: WrapMode) -> Option<usize> {
 }
 
 /// Replace control characters other than line breaks and tabs, and bidirectional
-/// formatting characters, with escapes, so that text from errors and reports can neither
-/// control the terminal it is written to nor disguise the text around it.
+/// overrides and isolates, with escapes, so that text from errors and reports can neither
+/// control the terminal it is written to nor reorder the text around it.
+///
+/// Bidirectional marks (U+061C, U+200E, U+200F) only affect neighboring neutral
+/// characters and belong in correctly written right-to-left text, so they are kept.
 pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.chars().any(is_escaped) {
         return std::borrow::Cow::Borrowed(text);
@@ -429,6 +432,6 @@ fn is_escaped(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(
             c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
         )
 }

@@ -1239,15 +1239,13 @@ fn display_and_codes_escape_control_characters() {
 }
 
 #[test]
-fn rendering_escapes_bidirectional_formatting_characters() {
+fn rendering_escapes_bidirectional_overrides_but_keeps_marks() {
     let report =
         Report::<TestError>::whatever("user \u{202E}nimda\u{2066}").field("name", "\u{200F}x");
     for text in [report.to_string(), format!("{report:#}")] {
-        assert!(
-            !text.contains(['\u{202E}', '\u{2066}', '\u{200F}']),
-            "{text:?}"
-        );
+        assert!(!text.contains(['\u{202E}', '\u{2066}']), "{text:?}");
     }
+    assert!(format!("{report:#}").contains('\u{200F}'));
 }
 
 #[test]

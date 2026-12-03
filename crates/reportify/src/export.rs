@@ -154,7 +154,11 @@ pub struct ExportedSpan {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 #[non_exhaustive]
 pub struct ExportedReport {
-    /// Error type name.
+    /// Error type name, from [`Error::type_name`](crate::Error::type_name).
+    ///
+    /// By default, this is [`std::any::type_name`], whose output may change between
+    /// compiler versions. Use it for diagnostics only, and key on
+    /// [`error_code`](Self::error_code) instead.
     pub error_type: String,
     /// Code set on the report, or else the error's own code.
     pub error_code: Option<String>,

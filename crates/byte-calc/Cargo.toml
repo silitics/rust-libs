@@ -1,6 +1,6 @@
 [package]
 name = "byte-calc"
-version = "0.3.0"
+version = "0.4.0"
 description = "Calculate with numbers of bits, bytes, and blocks, and format and parse byte sizes."
 edition = "2024"
 rust-version = "1.87"
@@ -12,11 +12,9 @@ keywords = ["bytes", "size", "no-std"]
 categories = ["no-std", "value-formatting"]
 
 [dependencies]
-bytes = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
-bytes = ["dep:bytes"]
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

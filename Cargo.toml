@@ -9,7 +9,6 @@ repository = "https://github.com/silitics/rust-libs"
 
 [workspace.dependencies]
 backtrace = "0.3.77"
-bytes = "1.12.2"
 clap = "4.6.10"
 console = "0.16.6"
 hex = "0.4.3"

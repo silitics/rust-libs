@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0
+
+### Breaking Changes
+
+- Operators keep units. Numbers of the same unit add, subtract, and take remainders.
+  They scale by plain integers with `*` and `/`, and dividing two of them gives their
+  ratio as a `u64`. Multiplying two of them, adding or subtracting plain integers, and
+  comparing with plain integers are gone. Use `NumBytes::new(n)` to make a number a
+  size first.
+- The number inside is private. Use `new` and `get` instead of the `raw` field, and
+  `new` instead of `From<u64>`.
+- `checked_*` methods take numbers of the same unit or plain integer factors, and
+  return `Option`, like those of the integer types. `ArithmeticError` is gone.
+- `NumBits` no longer converts from `NumBytes` with `From`, which could panic. Use
+  `to_bits` or `checked_to_bits`.
+- The error types are `ParseNumBytesError` and `ParseByteUnitError` at the crate root,
+  and the `errors` module is gone. `ParseNumBytesError` is `#[non_exhaustive]`.
+- Bits and bytes no longer add or subtract with each other, which converted bytes to
+  bits and could panic on a representable result. Convert with `to_bits` first.
+- The `bytes` feature is gone. `Bytes` and `BytesMut` dereference to `[u8]`, which
+  implements `ByteLen`.
+
+### Features
+
+- `get`, `is_zero`, `checked_to_bits`, `Default`, `Sum`, `%` between numbers of the same
+  unit, and `u64 * number`.
+- With the `serde` feature, `NumBlocks` serializes as an integer, as documented.
+
 ## 0.3.0
 
 ### Breaking Changes

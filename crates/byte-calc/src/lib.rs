@@ -1,53 +1,46 @@
 #![no_std]
 
-//! Helper crate to work with _bit, byte, and block sizes_.
+//! Calculate with numbers of bits, bytes, and blocks, and format and parse byte sizes.
 //!
-//! This crate provides three dedicated types, [`NumBits`], [`NumBytes`], and
-//! [`NumBlocks`], to represent numbers of bits, bytes, and blocks, respectively. It
-//! implements the usual traits for numeric operators such that calculations on them can
-//! be carried out with succinct syntax. All operations will panic on errors, such as
-//! over- or underflows. This is an intentional design decision to prevent subtly
-//! incorrect results and behavior. In addition, this crate provides formatting and
-//! parsing for byte sizes.
+//! [`NumBits`], [`NumBytes`], and [`NumBlocks`] each wrap a [`u64`], so that numbers in
+//! different units cannot be mixed up. Operators keep the units straight: numbers of the
+//! same unit add and subtract, they scale by plain integers, and dividing two of them
+//! gives their ratio as an integer. Operators panic on overflow, underflow, and division
+//! by zero instead of producing subtly wrong results, and `checked_*` methods return
+//! `None` instead, like those of the integer types.
 //!
-//! This crate is `no_std`-compatible.
+//! This crate is `no_std`.
 //!
 //!
 //! ## Conversions
 //!
-//! The provided types support convenient conversions to each other:
+//! Conversions between units are explicit and say how they round:
 //!
 //! ```rust
 //! # use byte_calc::{NumBits, NumBytes, NumBlocks};
 //! assert_eq!(NumBits::new(15).to_bytes_ceil(), NumBytes::bytes(2));
 //! assert_eq!(NumBits::new(15).to_bytes_floor(), NumBytes::bytes(1));
-//!
 //! assert_eq!(NumBytes::bytes(2).to_bits(), NumBits::new(16));
-//! assert_eq!(NumBits::from(NumBytes::bytes(2)), NumBits::new(16));
 //!
 //! const BLOCK_SIZE: NumBytes = NumBytes::kibibytes(4);
 //! assert_eq!(NumBytes::bytes(8193).to_blocks_ceil(BLOCK_SIZE), NumBlocks::new(3));
 //! assert_eq!(NumBytes::bytes(8193).to_blocks_floor(BLOCK_SIZE), NumBlocks::new(2));
-//!
 //! assert_eq!(NumBlocks::new(2).to_bytes(BLOCK_SIZE), NumBytes::kibibytes(8));
 //! ```
 //!
 //!
 //! ## Calculations
 //!
-//! Calculations can be performed with the types as well as with [`u64`] integers:
-//!
 //! ```rust
 //! # use byte_calc::{NumBits, NumBytes, NumBlocks};
-//! assert_eq!(NumBytes::bytes(10) / NumBytes::bytes(2), NumBytes::bytes(5));
+//! assert_eq!(NumBytes::bytes(10) + NumBytes::bytes(5), NumBytes::bytes(15));
+//! assert_eq!(NumBytes::bytes(10) * 3, NumBytes::bytes(30));
 //! assert_eq!(NumBytes::bytes(10) / 2, NumBytes::bytes(5));
+//! assert_eq!(NumBytes::kibibytes(10) / NumBytes::kibibytes(2), 5);
+//! assert_eq!(NumBlocks::new(10).checked_sub(NumBlocks::new(12)), None);
 //!
-//! assert_eq!(NumBits::new(5) + NumBits::new(8), NumBits::new(13));
-//! assert_eq!(NumBits::new(5) * 2, NumBits::new(10));
-//!
-//! assert_eq!(NumBlocks::new(10) + 2, NumBlocks::new(12));
-//!
-//! assert_eq!(NumBits::new(2) + NumBytes::bytes(1), NumBits::new(10));
+//! // Convert to a common unit first.
+//! assert_eq!(NumBits::new(2) + NumBytes::bytes(1).to_bits(), NumBits::new(10));
 //! ```
 //!
 //!
@@ -61,24 +54,6 @@
 //! assert_eq!(NumBlocks::new(5000).align_floor(NumBlocks::new(2048)), NumBlocks::new(4096));
 //! assert_eq!(NumBlocks::new(5000).align_ceil(NumBlocks::new(2048)), NumBlocks::new(6144));
 //! assert_eq!(NumBytes::bytes(8193).align_ceil(NumBytes::kibibytes(4)), NumBytes::kibibytes(12));
-//! ```
-//!
-//!
-//! ## Comparisons
-//!
-//! Each type compares with itself and with [`u64`] integers. To compare bits with bytes,
-//! convert one of them first, as comparing them directly would make equality with
-//! integers ambiguous:
-//!
-//! ```rust
-//! # use byte_calc::{NumBits, NumBytes};
-//! assert!(NumBytes::bytes(10) < 20);
-//! assert!(NumBytes::bytes(10) != 0);
-//!
-//! assert_eq!(NumBits::new(5), 5);
-//!
-//! assert_eq!(NumBits::new(16), NumBytes::new(2).to_bits());
-//! assert!(NumBits::new(15).to_bytes_ceil() == NumBytes::new(2));
 //! ```
 //!
 //!
@@ -166,14 +141,44 @@
 //! serialized and deserialized. All three types serialize as [`u64`] integers.
 //! Deserialization of [`NumBytes`] is also supported from strings.
 
-pub mod errors;
-
 /// Tests the examples in the README.
 #[doc = include_str!("../README.md")]
 #[cfg(doctest)]
 pub struct ReadmeDoctests;
 
-use crate::errors::{ArithmeticError, ByteUnitParseError, NumBytesParseError};
+/// Error parsing a [`ByteUnit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParseByteUnitError;
+
+impl core::fmt::Display for ParseByteUnitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("invalid byte unit")
+    }
+}
+
+impl core::error::Error for ParseByteUnitError {}
+
+/// Error parsing a [`NumBytes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParseNumBytesError {
+    /// The string is not a number of bytes, optionally followed by a unit.
+    Format,
+    /// The number of bytes does not fit into a `u64`.
+    Overflow,
+}
+
+impl core::fmt::Display for ParseNumBytesError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            ParseNumBytesError::Format => "invalid byte size",
+            ParseNumBytesError::Overflow => "byte size does not fit into u64",
+        })
+    }
+}
+
+impl core::error::Error for ParseNumBytesError {}
 
 /// Auxiliary macro as a replacement for `?` in `const` contexts.
 macro_rules! const_try {
@@ -190,23 +195,30 @@ macro_rules! define_types {
     ($($name:ident, $type:literal;)*) => {
         $(
             #[doc = concat!("Represents a number of _", $type, "_.")]
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-            pub struct $name {
-                #[doc = concat!("Raw number of ", $type, ".")]
-                pub raw: u64,
-            }
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+            pub struct $name(u64);
 
             impl $name {
-                #[doc = concat!(
-                    "Construct [`", stringify!($name),
-                    "`] from the provided raw number of ", $type, "."
-                )]
-                pub const fn new(raw: u64) -> Self {
-                    Self { raw }
+                #[doc = concat!("Construct [`", stringify!($name), "`] from a number of ", $type, ".")]
+                #[must_use]
+                pub const fn new(n: u64) -> Self {
+                    Self(n)
+                }
+
+                #[doc = concat!("Number of ", $type, ".")]
+                #[must_use]
+                pub const fn get(self) -> u64 {
+                    self.0
                 }
 
                 #[doc = concat!("Zero ", $type, ".")]
                 pub const ZERO: Self = Self::new(0);
+
+                #[doc = concat!("Whether this is zero ", $type, ".")]
+                #[must_use]
+                pub const fn is_zero(self) -> bool {
+                    self.0 == 0
+                }
 
                 /// Round down to a multiple of `align`.
                 ///
@@ -215,8 +227,8 @@ macro_rules! define_types {
                 /// Panics if `align` is zero.
                 #[must_use]
                 pub const fn align_floor(self, align: Self) -> Self {
-                    assert!(align.raw != 0, "alignment is zero");
-                    Self::new(self.raw - self.raw % align.raw)
+                    assert!(align.0 != 0, "alignment is zero");
+                    Self::new(self.0 - self.0 % align.0)
                 }
 
                 /// Round up to a multiple of `align`.
@@ -226,93 +238,72 @@ macro_rules! define_types {
                 /// Panics if `align` is zero or the result does not fit into [`u64`].
                 #[must_use]
                 pub const fn align_ceil(self, align: Self) -> Self {
+                    assert!(align.0 != 0, "alignment is zero");
                     match self.checked_align_ceil(align) {
-                        Ok(value) => value,
-                        Err(ArithmeticError::DivisionByZero) => panic!("alignment is zero"),
-                        Err(_) => panic!(concat!("overflow aligning ", $type)),
+                        Some(value) => value,
+                        None => panic!(concat!("overflow aligning ", $type)),
                     }
                 }
 
-                /// Checked rounding up to a multiple of `align`.
-                ///
-                /// # Errors
-                ///
-                /// Returns [`ArithmeticError::DivisionByZero`] if `align` is zero and
-                /// [`ArithmeticError::Overflow`] if the result does not fit into [`u64`].
-                pub const fn checked_align_ceil(self, align: Self) -> Result<Self, ArithmeticError> {
-                    if align.raw == 0 {
-                        return Err(ArithmeticError::DivisionByZero);
-                    }
-                    match self.raw.checked_next_multiple_of(align.raw) {
-                        Some(raw) => Ok(Self::new(raw)),
-                        None => Err(ArithmeticError::Overflow),
-                    }
-                }
-
-                /// Saturating subtraction.
+                /// Round up to a multiple of `align`, or `None` if `align` is zero or the
+                /// result does not fit into [`u64`].
                 #[must_use]
-                pub fn saturating_sub<V: Into<Self>>(self, rhs: V) -> Self {
-                    Self::new(self.raw.saturating_sub(rhs.into().raw))
+                pub const fn checked_align_ceil(self, align: Self) -> Option<Self> {
+                    if align.0 == 0 {
+                        return None;
+                    }
+                    match self.0.checked_next_multiple_of(align.0) {
+                        Some(n) => Some(Self::new(n)),
+                        None => None,
+                    }
                 }
 
-                /// Saturating addition.
+                /// Add `rhs`, or `None` on overflow.
                 #[must_use]
-                pub fn saturating_add<V: Into<Self>>(self, rhs: V) -> Self {
-                    Self::new(self.raw.saturating_add(rhs.into().raw))
+                pub const fn checked_add(self, rhs: Self) -> Option<Self> {
+                    match self.0.checked_add(rhs.0) {
+                        Some(n) => Some(Self::new(n)),
+                        None => None,
+                    }
                 }
 
-                /// Checked addition.
-                ///
-                /// # Errors
-                ///
-                /// Returns [`ArithmeticError::Overflow`] if the addition overflows.
-                pub fn checked_add<V: Into<Self>>(self, rhs: V) -> Result<Self, ArithmeticError> {
-                    self.raw
-                        .checked_add(rhs.into().raw)
-                        .map(Self::new)
-                        .ok_or(ArithmeticError::Overflow)
+                /// Subtract `rhs`, or `None` on underflow.
+                #[must_use]
+                pub const fn checked_sub(self, rhs: Self) -> Option<Self> {
+                    match self.0.checked_sub(rhs.0) {
+                        Some(n) => Some(Self::new(n)),
+                        None => None,
+                    }
                 }
 
-                /// Checked subtraction.
-                ///
-                /// # Errors
-                ///
-                /// Returns [`ArithmeticError::Underflow`] if the subtraction underflows.
-                pub fn checked_sub<V: Into<Self>>(self, rhs: V) -> Result<Self, ArithmeticError> {
-                    self.raw
-                        .checked_sub(rhs.into().raw)
-                        .map(Self::new)
-                        .ok_or(ArithmeticError::Underflow)
+                /// Multiply by `factor`, or `None` on overflow.
+                #[must_use]
+                pub const fn checked_mul(self, factor: u64) -> Option<Self> {
+                    match self.0.checked_mul(factor) {
+                        Some(n) => Some(Self::new(n)),
+                        None => None,
+                    }
                 }
 
-                /// Checked multiplication.
-                ///
-                /// # Errors
-                ///
-                /// Returns [`ArithmeticError::Overflow`] if the multiplication overflows.
-                pub fn checked_mul<V: Into<Self>>(self, rhs: V) -> Result<Self, ArithmeticError> {
-                    self.raw
-                        .checked_mul(rhs.into().raw)
-                        .map(Self::new)
-                        .ok_or(ArithmeticError::Overflow)
+                /// Divide by `divisor`, or `None` if `divisor` is zero.
+                #[must_use]
+                pub const fn checked_div(self, divisor: u64) -> Option<Self> {
+                    match self.0.checked_div(divisor) {
+                        Some(n) => Some(Self::new(n)),
+                        None => None,
+                    }
                 }
 
-                /// Checked division.
-                ///
-                /// # Errors
-                ///
-                /// Returns [`ArithmeticError::DivisionByZero`] if `rhs` is zero.
-                pub fn checked_div<V: Into<Self>>(self, rhs: V) -> Result<Self, ArithmeticError> {
-                    self.raw
-                        .checked_div(rhs.into().raw)
-                        .map(Self::new)
-                        .ok_or(ArithmeticError::DivisionByZero)
+                /// Add `rhs`, saturating at the maximum.
+                #[must_use]
+                pub const fn saturating_add(self, rhs: Self) -> Self {
+                    Self::new(self.0.saturating_add(rhs.0))
                 }
-            }
 
-            impl core::convert::From<u64> for $name {
-                fn from(value: u64) -> Self {
-                    Self::new(value)
+                /// Subtract `rhs`, saturating at zero.
+                #[must_use]
+                pub const fn saturating_sub(self, rhs: Self) -> Self {
+                    Self::new(self.0.saturating_sub(rhs.0))
                 }
             }
 
@@ -320,15 +311,7 @@ macro_rules! define_types {
                 type Output = $name;
 
                 fn add(self, rhs: Self) -> Self::Output {
-                    self + rhs.raw
-                }
-            }
-
-            impl core::ops::Add<u64> for $name {
-                type Output = $name;
-
-                fn add(self, rhs: u64) -> Self::Output {
-                    Self::new(self.raw.checked_add(rhs).expect(concat!("overflow adding ", $type)))
+                    Self::new(self.0.checked_add(rhs.0).expect(concat!("overflow adding ", $type)))
                 }
             }
 
@@ -338,25 +321,11 @@ macro_rules! define_types {
                 }
             }
 
-            impl core::ops::AddAssign<u64> for $name {
-                fn add_assign(&mut self, rhs: u64) {
-                    *self = *self + rhs;
-                }
-            }
-
             impl core::ops::Sub for $name {
                 type Output = $name;
 
                 fn sub(self, rhs: Self) -> Self::Output {
-                    self - rhs.raw
-                }
-            }
-
-            impl core::ops::Sub<u64> for $name {
-                type Output = $name;
-
-                fn sub(self, rhs: u64) -> Self::Output {
-                    Self::new(self.raw.checked_sub(rhs).expect(concat!("underflow subtracting ", $type)))
+                    Self::new(self.0.checked_sub(rhs.0).expect(concat!("underflow subtracting ", $type)))
                 }
             }
 
@@ -366,89 +335,66 @@ macro_rules! define_types {
                 }
             }
 
-            impl core::ops::SubAssign<u64> for $name {
-                fn sub_assign(&mut self, rhs: u64) {
-                    *self = *self - rhs;
-                }
-            }
-
-            impl core::ops::Mul for $name {
-                type Output = $name;
-
-                fn mul(self, rhs: Self) -> Self::Output {
-                    self * rhs.raw
-                }
-            }
-
+            /// Scales the number.
             impl core::ops::Mul<u64> for $name {
                 type Output = $name;
 
-                fn mul(self, rhs: u64) -> Self::Output {
-                    Self::new(self.raw.checked_mul(rhs).expect(concat!("overflow multiplying ", $type)))
+                fn mul(self, factor: u64) -> Self::Output {
+                    Self::new(self.0.checked_mul(factor).expect(concat!("overflow multiplying ", $type)))
                 }
             }
 
-            impl core::ops::MulAssign for $name {
-                fn mul_assign(&mut self, rhs: Self) {
-                    *self = *self * rhs;
+            /// Scales the number.
+            impl core::ops::Mul<$name> for u64 {
+                type Output = $name;
+
+                fn mul(self, rhs: $name) -> Self::Output {
+                    rhs * self
                 }
             }
 
             impl core::ops::MulAssign<u64> for $name {
-                fn mul_assign(&mut self, rhs: u64) {
-                    *self = *self * rhs;
+                fn mul_assign(&mut self, factor: u64) {
+                    *self = *self * factor;
                 }
             }
 
-            impl core::ops::Div for $name {
-                type Output = $name;
-
-                fn div(self, rhs: Self) -> Self::Output {
-                    self / rhs.raw
-                }
-            }
-
+            /// Scales the number, rounding down.
             impl core::ops::Div<u64> for $name {
                 type Output = $name;
 
-                fn div(self, rhs: u64) -> Self::Output {
-                    Self::new(self.raw.checked_div(rhs).expect("division by zero"))
-                }
-            }
-
-            impl core::ops::DivAssign for $name {
-                fn div_assign(&mut self, rhs: Self) {
-                    *self = *self / rhs;
+                fn div(self, divisor: u64) -> Self::Output {
+                    Self::new(self.0.checked_div(divisor).expect("division by zero"))
                 }
             }
 
             impl core::ops::DivAssign<u64> for $name {
-                fn div_assign(&mut self, rhs: u64) {
-                    *self = *self / rhs;
+                fn div_assign(&mut self, divisor: u64) {
+                    *self = *self / divisor;
                 }
             }
 
-            impl PartialEq<u64> for $name {
-                fn eq(&self, other: &u64) -> bool {
-                    self.raw == *other
+            /// Ratio of two numbers, rounding down.
+            impl core::ops::Div for $name {
+                type Output = u64;
+
+                fn div(self, rhs: Self) -> Self::Output {
+                    self.0.checked_div(rhs.0).expect("division by zero")
                 }
             }
 
-            impl PartialEq<$name> for u64 {
-                fn eq(&self, other: &$name) -> bool {
-                    *self == other.raw
+            /// Remainder of dividing by another number.
+            impl core::ops::Rem for $name {
+                type Output = $name;
+
+                fn rem(self, rhs: Self) -> Self::Output {
+                    Self::new(self.0.checked_rem(rhs.0).expect("division by zero"))
                 }
             }
 
-            impl PartialOrd<u64> for $name {
-                fn partial_cmp(&self, other: &u64) -> Option<core::cmp::Ordering> {
-                    self.raw.partial_cmp(other)
-                }
-            }
-
-            impl PartialOrd<$name> for u64 {
-                fn partial_cmp(&self, other: &$name) -> Option<core::cmp::Ordering> {
-                    self.partial_cmp(&other.raw)
+            impl core::iter::Sum for $name {
+                fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+                    iter.fold(Self::ZERO, |sum, n| sum + n)
                 }
             }
         )*
@@ -465,13 +411,13 @@ impl NumBits {
     /// Convert the number of bits to a number of bytes rounding down.
     #[must_use]
     pub const fn to_bytes_floor(self) -> NumBytes {
-        NumBytes::new(self.raw / 8)
+        NumBytes::new(self.get() / 8)
     }
 
     /// Convert the number of bits to a number of bytes rounding up.
     #[must_use]
     pub const fn to_bytes_ceil(self) -> NumBytes {
-        NumBytes::new(self.raw.div_ceil(8))
+        NumBytes::new(self.get().div_ceil(8))
     }
 }
 
@@ -481,7 +427,7 @@ impl serde::Serialize for NumBits {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_u64(self.raw)
+        serializer.serialize_u64(self.get())
     }
 }
 
@@ -497,47 +443,7 @@ impl<'de> serde::Deserialize<'de> for NumBits {
 
 impl core::fmt::Display for NumBits {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}bits", self.raw)
-    }
-}
-
-/// Auxiliary macro for implementing an operator for a combination of bits and bytes.
-macro_rules! impl_bit_byte_op {
-    ($($trait:ident, $func:ident, $trait_assign:ident, $func_assign:ident;)*) => {
-        $(
-            impl core::ops::$trait<NumBytes> for NumBits {
-                type Output = NumBits;
-
-                fn $func(self, rhs: NumBytes) -> Self::Output {
-                    self.$func(rhs.to_bits())
-                }
-            }
-
-            impl core::ops::$trait<NumBits> for NumBytes {
-                type Output = NumBits;
-
-                fn $func(self, rhs: NumBits) -> Self::Output {
-                    self.to_bits().$func(rhs)
-                }
-            }
-
-            impl core::ops::$trait_assign<NumBytes> for NumBits {
-                fn $func_assign(&mut self, rhs: NumBytes) {
-                    self.$func_assign(rhs.to_bits());
-                }
-            }
-        )*
-    };
-}
-
-impl_bit_byte_op! {
-    Add, add, AddAssign, add_assign;
-    Sub, sub, SubAssign, sub_assign;
-}
-
-impl From<NumBytes> for NumBits {
-    fn from(value: NumBytes) -> Self {
-        value.to_bits()
+        write!(f, "{}bits", self.get())
     }
 }
 
@@ -564,11 +470,20 @@ impl NumBytes {
     /// Panics if the number of bits does not fit into [`u64`].
     #[must_use]
     pub const fn to_bits(self) -> NumBits {
-        NumBits::new(
-            self.raw
-                .checked_mul(8)
-                .expect("overflow converting bytes to bits"),
-        )
+        match self.checked_to_bits() {
+            Some(bits) => bits,
+            None => panic!("overflow converting bytes to bits"),
+        }
+    }
+
+    /// Convert the number of bytes to a number of bits, or `None` if the number of bits
+    /// does not fit into [`u64`].
+    #[must_use]
+    pub const fn checked_to_bits(self) -> Option<NumBits> {
+        match self.get().checked_mul(8) {
+            Some(bits) => Some(NumBits::new(bits)),
+            None => None,
+        }
     }
 
     /// Compute a number of blocks rounding down.
@@ -579,8 +494,8 @@ impl NumBytes {
     #[must_use]
     pub const fn to_blocks_floor(self, block_size: NumBytes) -> NumBlocks {
         NumBlocks::new(
-            self.raw
-                .checked_div(block_size.raw)
+            self.get()
+                .checked_div(block_size.get())
                 .expect("division by zero, block size is zero"),
         )
     }
@@ -592,8 +507,11 @@ impl NumBytes {
     /// Panics if `block_size` is zero.
     #[must_use]
     pub const fn to_blocks_ceil(self, block_size: NumBytes) -> NumBlocks {
-        assert!(block_size.raw != 0, "division by zero, block size is zero");
-        NumBlocks::new(self.raw.div_ceil(block_size.raw))
+        assert!(
+            block_size.get() != 0,
+            "division by zero, block size is zero"
+        );
+        NumBlocks::new(self.get().div_ceil(block_size.get()))
     }
 
     /// Convert the number of bytes to [`usize`], panicking with `msg` if it does not
@@ -605,7 +523,7 @@ impl NumBytes {
     /// Panics with `msg` if the value does not fit into [`usize`].
     #[must_use]
     pub const fn expect_usize(self, msg: &str) -> usize {
-        match checked_usize_from_u128(self.raw as u128) {
+        match checked_usize_from_u128(self.get() as u128) {
             Some(value) => value,
             None => panic!("{}", msg),
         }
@@ -614,8 +532,8 @@ impl NumBytes {
     /// Splits the number into a whole and a fractional part based on the provided unit.
     #[must_use]
     pub const fn split_fractional(self, unit: ByteUnit) -> (u64, u64) {
-        let whole = self.raw / unit.num_bytes().raw;
-        let fractional = self.raw % unit.num_bytes().raw;
+        let whole = self.get() / unit.num_bytes().get();
+        let fractional = self.get() % unit.num_bytes().get();
         (whole, fractional)
     }
 
@@ -653,7 +571,7 @@ impl NumBytes {
             (Some(binary_digits), Some(decimal_digits)) => {
                 decimal_digits < binary_digits
                     || (decimal_digits == binary_digits
-                        && decimal.num_bytes().raw > binary.num_bytes().raw)
+                        && decimal.num_bytes().get() > binary.num_bytes().get())
             }
             (None, Some(_)) => true,
             (_, None) => false,
@@ -664,8 +582,8 @@ impl NumBytes {
     /// Number of fractional digits that display the number exactly in `unit`, if it is
     /// at most `precision`.
     const fn exact_fraction_digits(self, unit: ByteUnit, precision: u32) -> Option<u32> {
-        let unit_bytes = unit.num_bytes().raw as u128;
-        let mut remainder = self.raw as u128 % unit_bytes;
+        let unit_bytes = unit.num_bytes().get() as u128;
+        let mut remainder = self.get() as u128 % unit_bytes;
         let mut digits = 0;
         while remainder != 0 {
             if digits == precision {
@@ -681,9 +599,9 @@ impl NumBytes {
     const fn largest_unit(self, decimal: bool) -> ByteUnit {
         let mut unit_idx = ByteUnit::UNITS.len() - 1;
         while unit_idx > 0 {
-            let unit_bytes = ByteUnit::UNITS[unit_idx].num_bytes().raw;
+            let unit_bytes = ByteUnit::UNITS[unit_idx].num_bytes().get();
             // Binary units are powers of two, decimal units are not.
-            if unit_bytes.is_power_of_two() != decimal && unit_bytes <= self.raw {
+            if unit_bytes.is_power_of_two() != decimal && unit_bytes <= self.get() {
                 break;
             }
             unit_idx -= 1;
@@ -719,7 +637,7 @@ impl NumBytes {
                 reason = "bounded above by fractional_base, which fits into u64"
             )]
             let mut fractional_value = (u128::from(fractional) * u128::from(fractional_base)
-                / u128::from(unit.num_bytes().raw)) as u64;
+                / u128::from(unit.num_bytes().get())) as u64;
             let mut digits = precision as usize;
             if f.precision().is_none() {
                 // Without an explicit precision, trailing zeros carry no information.
@@ -740,9 +658,9 @@ impl NumBytes {
     ///
     /// # Errors
     ///
-    /// Returns [`NumBytesParseError`] if `s` does not follow the byte size grammar
+    /// Returns [`ParseNumBytesError`] if `s` does not follow the byte size grammar
     /// described at the crate root, or if the parsed value overflows [`u64`].
-    pub const fn parse_str(s: &str) -> Result<NumBytes, NumBytesParseError> {
+    pub const fn parse_str(s: &str) -> Result<NumBytes, ParseNumBytesError> {
         Self::parse_ascii(s.as_bytes())
     }
 
@@ -750,11 +668,11 @@ impl NumBytes {
     ///
     /// # Errors
     ///
-    /// Returns [`NumBytesParseError`] if `buffer` does not follow the byte size grammar
+    /// Returns [`ParseNumBytesError`] if `buffer` does not follow the byte size grammar
     /// described at the crate root, or if the parsed value overflows [`u64`].
-    pub const fn parse_ascii(buffer: &[u8]) -> Result<NumBytes, NumBytesParseError> {
+    pub const fn parse_ascii(buffer: &[u8]) -> Result<NumBytes, ParseNumBytesError> {
         /// Split a non-empty run of digits and underscores off the front of `buffer`.
-        const fn split_digits(buffer: &[u8]) -> Result<(&[u8], &[u8]), NumBytesParseError> {
+        const fn split_digits(buffer: &[u8]) -> Result<(&[u8], &[u8]), ParseNumBytesError> {
             let mut end = 0;
             let mut has_digits = false;
             while end < buffer.len() {
@@ -768,7 +686,7 @@ impl NumBytes {
             if has_digits {
                 Ok(buffer.split_at(end))
             } else {
-                Err(NumBytesParseError::Format)
+                Err(ParseNumBytesError::Format)
             }
         }
 
@@ -785,10 +703,10 @@ impl NumBytes {
         } else {
             match ByteUnit::parse_ascii(buffer) {
                 Ok(unit) => unit,
-                Err(_) => return Err(NumBytesParseError::Format),
+                Err(_) => return Err(ParseNumBytesError::Format),
             }
         };
-        let unit_bytes = unit.num_bytes().raw;
+        let unit_bytes = unit.num_bytes().get();
 
         let mut whole = 0u64;
         let mut index = 0;
@@ -798,15 +716,15 @@ impl NumBytes {
                 whole = match whole.checked_mul(10) {
                     Some(shifted) => match shifted.checked_add(digit) {
                         Some(value) => value,
-                        None => return Err(NumBytesParseError::Overflow),
+                        None => return Err(ParseNumBytesError::Overflow),
                     },
-                    None => return Err(NumBytesParseError::Overflow),
+                    None => return Err(ParseNumBytesError::Overflow),
                 };
             }
             index += 1;
         }
         let Some(value) = whole.checked_mul(unit_bytes) else {
-            return Err(NumBytesParseError::Overflow);
+            return Err(ParseNumBytesError::Overflow);
         };
 
         // The fraction's bytes are `floor(0.d1 d2 … dn × unit_bytes)`. Going from the
@@ -831,7 +749,7 @@ impl NumBytes {
         let fraction = carry as u64;
         match value.checked_add(fraction) {
             Some(value) => Ok(NumBytes::new(value)),
-            None => Err(NumBytesParseError::Overflow),
+            None => Err(ParseNumBytesError::Overflow),
         }
     }
 }
@@ -839,7 +757,7 @@ impl NumBytes {
 impl core::fmt::Display for NumBytes {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if f.alternate() {
-            return self.raw.fmt(f);
+            return self.get().fmt(f);
         }
         // The cast never truncates, as precisions beyond 19 digits are bounded first.
         #[expect(
@@ -936,7 +854,7 @@ impl<const N: usize> core::fmt::Write for StackString<N> {
 }
 
 impl core::str::FromStr for NumBytes {
-    type Err = NumBytesParseError;
+    type Err = ParseNumBytesError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         NumBytes::parse_str(s)
@@ -949,7 +867,7 @@ impl serde::Serialize for NumBytes {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_u64(self.raw)
+        serializer.serialize_u64(self.get())
     }
 }
 
@@ -997,16 +915,36 @@ impl NumBlocks {
     #[must_use]
     pub const fn to_bytes(self, block_size: NumBytes) -> NumBytes {
         NumBytes::new(
-            self.raw
-                .checked_mul(block_size.raw)
+            self.get()
+                .checked_mul(block_size.get())
                 .expect("overflow converting blocks to bytes"),
         )
     }
 }
 
+#[cfg(feature = "serde")]
+impl serde::Serialize for NumBlocks {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_u64(self.get())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for NumBlocks {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Self::new(u64::deserialize(deserializer)?))
+    }
+}
+
 impl core::fmt::Display for NumBlocks {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}blocks", self.raw)
+        write!(f, "{}blocks", self.get())
     }
 }
 
@@ -1049,7 +987,7 @@ macro_rules! define_units {
             }
 
             /// Parse the string representation of the unit (lowercase).
-            const fn parse_ascii_lowercase(ascii: &[u8]) -> Result<Self, ByteUnitParseError> {
+            const fn parse_ascii_lowercase(ascii: &[u8]) -> Result<Self, ParseByteUnitError> {
                 #![expect(non_upper_case_globals)]
                 $(
                     const $name: &[u8] = $suffix_lower.as_bytes();
@@ -1065,7 +1003,7 @@ macro_rules! define_units {
                     $(
                         $name => Ok(Self::$name),
                     )*
-                    _ => Err(ByteUnitParseError)
+                    _ => Err(ParseByteUnitError)
                 }
             }
 
@@ -1077,7 +1015,7 @@ macro_rules! define_units {
                 match self {
                     Self::Byte => 0,
                     $(
-                        Self::$name => (Self::$name.num_bytes().raw * 10 - 1).ilog10(),
+                        Self::$name => (Self::$name.num_bytes().get() * 10 - 1).ilog10(),
                     )*
                 }
             }
@@ -1119,8 +1057,8 @@ impl ByteUnit {
     ///
     /// # Errors
     ///
-    /// Returns [`ByteUnitParseError`] if `ascii` is not a recognized unit suffix.
-    pub const fn parse_ascii(ascii: &[u8]) -> Result<Self, ByteUnitParseError> {
+    /// Returns [`ParseByteUnitError`] if `ascii` is not a recognized unit suffix.
+    pub const fn parse_ascii(ascii: &[u8]) -> Result<Self, ParseByteUnitError> {
         // We exploit the fact that we know the maximal length to make this work in
         // `const`.
         match ascii {
@@ -1133,7 +1071,7 @@ impl ByteUnit {
                 b2.to_ascii_lowercase(),
                 b3.to_ascii_lowercase(),
             ]),
-            _ => Err(ByteUnitParseError),
+            _ => Err(ParseByteUnitError),
         }
     }
 
@@ -1141,14 +1079,14 @@ impl ByteUnit {
     ///
     /// # Errors
     ///
-    /// Returns [`ByteUnitParseError`] if `string` is not a recognized unit suffix.
-    pub const fn parse_str(string: &str) -> Result<Self, ByteUnitParseError> {
+    /// Returns [`ParseByteUnitError`] if `string` is not a recognized unit suffix.
+    pub const fn parse_str(string: &str) -> Result<Self, ParseByteUnitError> {
         Self::parse_ascii(string.as_bytes())
     }
 }
 
 impl core::str::FromStr for ByteUnit {
-    type Err = ByteUnitParseError;
+    type Err = ParseByteUnitError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse_str(s)
@@ -1173,7 +1111,7 @@ impl core::convert::TryFrom<NumBytes> for usize {
     type Error = core::num::TryFromIntError;
 
     fn try_from(value: NumBytes) -> Result<Self, Self::Error> {
-        usize::try_from(value.raw)
+        usize::try_from(value.get())
     }
 }
 
@@ -1193,26 +1131,6 @@ impl ByteLen for str {
 }
 
 impl ByteLen for [u8] {
-    fn byte_len(&self) -> NumBytes {
-        NumBytes::expect_from_usize(
-            self.len(),
-            "length of an in-memory buffer always fits into u64",
-        )
-    }
-}
-
-#[cfg(feature = "bytes")]
-impl ByteLen for bytes::Bytes {
-    fn byte_len(&self) -> NumBytes {
-        NumBytes::expect_from_usize(
-            self.len(),
-            "length of an in-memory buffer always fits into u64",
-        )
-    }
-}
-
-#[cfg(feature = "bytes")]
-impl ByteLen for bytes::BytesMut {
     fn byte_len(&self) -> NumBytes {
         NumBytes::expect_from_usize(
             self.len(),
@@ -1318,11 +1236,11 @@ mod tests {
             NumBytes::parse_str("1.000000000000000000000000000001MiB"),
             Ok(NumBytes::mebibytes(1))
         );
-        assert_eq!(NumBytes::parse_str("_"), Err(NumBytesParseError::Format));
-        assert_eq!(NumBytes::parse_str(".5K"), Err(NumBytesParseError::Format));
+        assert_eq!(NumBytes::parse_str("_"), Err(ParseNumBytesError::Format));
+        assert_eq!(NumBytes::parse_str(".5K"), Err(ParseNumBytesError::Format));
         assert_eq!(
             NumBytes::parse_str("18446744073709551616"),
-            Err(NumBytesParseError::Overflow)
+            Err(ParseNumBytesError::Overflow)
         );
     }
 
@@ -1355,44 +1273,46 @@ mod tests {
         assert_eq!(ByteUnit::Exbibyte.base10_fractional_digits(), 19);
     }
 
-    /// Checked addition reports overflow.
+    /// Checked arithmetic returns `None` on overflow, underflow, and division by zero.
     #[test]
-    fn checked_add_reports_overflow() {
-        assert_eq!(NumBytes::new(1).checked_add(2u64), Ok(NumBytes::new(3)));
+    fn checked_arithmetic_returns_none_on_failure() {
+        let max = NumBytes::new(u64::MAX);
         assert_eq!(
-            NumBytes::new(u64::MAX).checked_add(1u64),
-            Err(ArithmeticError::Overflow)
+            NumBytes::new(1).checked_add(NumBytes::new(2)),
+            Some(NumBytes::new(3))
         );
+        assert_eq!(max.checked_add(NumBytes::new(1)), None);
+        assert_eq!(
+            NumBytes::new(3).checked_sub(NumBytes::new(2)),
+            Some(NumBytes::new(1))
+        );
+        assert_eq!(NumBytes::ZERO.checked_sub(NumBytes::new(1)), None);
+        assert_eq!(NumBytes::new(2).checked_mul(3), Some(NumBytes::new(6)));
+        assert_eq!(max.checked_mul(2), None);
+        assert_eq!(NumBytes::new(6).checked_div(2), Some(NumBytes::new(3)));
+        assert_eq!(NumBytes::new(6).checked_div(0), None);
+        assert_eq!(max.checked_to_bits(), None);
     }
 
-    /// Checked subtraction reports underflow.
+    /// Operators keep units: sizes add to sizes, scale by numbers, and divide into
+    /// ratios.
     #[test]
-    fn checked_sub_reports_underflow() {
-        assert_eq!(NumBytes::new(3).checked_sub(2u64), Ok(NumBytes::new(1)));
+    fn operators_keep_units() {
+        let size = NumBytes::kibibytes(10);
+        assert_eq!(size + NumBytes::kibibytes(2), NumBytes::kibibytes(12));
+        assert_eq!(size - NumBytes::kibibytes(2), NumBytes::kibibytes(8));
+        assert_eq!(size * 3, NumBytes::kibibytes(30));
+        assert_eq!(3 * size, NumBytes::kibibytes(30));
+        assert_eq!(size / 2, NumBytes::kibibytes(5));
+        assert_eq!(size / NumBytes::kibibytes(3), 3);
+        assert_eq!(size % NumBytes::kibibytes(3), NumBytes::kibibytes(1));
         assert_eq!(
-            NumBytes::new(0).checked_sub(1u64),
-            Err(ArithmeticError::Underflow)
+            [NumBlocks::new(1), NumBlocks::new(2)]
+                .into_iter()
+                .sum::<NumBlocks>(),
+            NumBlocks::new(3)
         );
-    }
-
-    /// Checked multiplication reports overflow.
-    #[test]
-    fn checked_mul_reports_overflow() {
-        assert_eq!(NumBytes::new(2).checked_mul(3u64), Ok(NumBytes::new(6)));
-        assert_eq!(
-            NumBytes::new(u64::MAX).checked_mul(2u64),
-            Err(ArithmeticError::Overflow)
-        );
-    }
-
-    /// Checked division reports division by zero.
-    #[test]
-    fn checked_div_reports_division_by_zero() {
-        assert_eq!(NumBytes::new(6).checked_div(2u64), Ok(NumBytes::new(3)));
-        assert_eq!(
-            NumBytes::new(6).checked_div(0u64),
-            Err(ArithmeticError::DivisionByZero)
-        );
+        assert!(NumBytes::ZERO.is_zero());
     }
 
     /// Converting from and to `usize` with `expect_*` round-trips.
@@ -1429,12 +1349,9 @@ mod tests {
         assert_eq!(NumBlocks::new(4097).align_ceil(align), NumBlocks::new(6144));
         assert_eq!(
             NumBytes::new(u64::MAX).checked_align_ceil(NumBytes::new(2)),
-            Err(ArithmeticError::Overflow)
+            None
         );
-        assert_eq!(
-            NumBits::new(1).checked_align_ceil(NumBits::ZERO),
-            Err(ArithmeticError::DivisionByZero)
-        );
+        assert_eq!(NumBits::new(1).checked_align_ceil(NumBits::ZERO), None);
         assert_eq!(
             NumBytes::new(u64::MAX).align_floor(NumBytes::new(2)),
             NumBytes::new(u64::MAX - 1)
@@ -1488,12 +1405,12 @@ mod tests {
         );
         assert_eq!(
             NumBytes::parse_str("16EiB"),
-            Err(NumBytesParseError::Overflow)
+            Err(ParseNumBytesError::Overflow)
         );
-        assert_eq!(NumBytes::parse_str("1."), Err(NumBytesParseError::Format));
+        assert_eq!(NumBytes::parse_str("1."), Err(ParseNumBytesError::Format));
         assert_eq!(
             NumBytes::parse_str(".5KiB"),
-            Err(NumBytesParseError::Format)
+            Err(ParseNumBytesError::Format)
         );
     }
 }

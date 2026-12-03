@@ -191,8 +191,11 @@ impl<'a> Renderer<'a> {
             children.push(Child::Line(format!("BACKTRACE ({})", self.trailers.len())));
         }
 
+        // Nested reports continue the path from the root, so the sources followed to
+        // reach this report still count towards `MAX_SOURCES`. Otherwise, sources leading
+        // to reports whose causes lead to further sources would add up without bound.
         if let Some(cause) = context.cause() {
-            children.push(Child::Report(cause.node(), ReportKind::Cause, 0));
+            children.push(Child::Report(cause.node(), ReportKind::Cause, depth));
         }
         // An erased report as the error is the report it came from, e.g., after a round
         // trip through a standard error, so render it in full.
@@ -204,7 +207,7 @@ impl<'a> Renderer<'a> {
             ),
         }
         for factor in context.factors() {
-            children.push(Child::Report(factor.node(), ReportKind::Factor, 0));
+            children.push(Child::Report(factor.node(), ReportKind::Factor, depth));
         }
 
         self.render_children(children);

@@ -186,8 +186,8 @@
 //!   backtrace, so a report also shows which `tracing` spans were active when it was
 //!   created. Span traces stay empty unless the application's subscriber includes
 //!   `tracing_error::ErrorLayer`.
-//! - `serde` derives `Serialize` for [`export::ExportedReport`] and the other exported
-//!   types, for shipping structured logs.
+//! - `serde` derives `Serialize` and `Deserialize` for [`export::ExportedReport`] and the
+//!   other exported types, for shipping structured logs.
 //!
 //! Features are additive across a build. Libraries should depend on `reportify` with
 //! `default-features = false` and enable only what they need, so that applications

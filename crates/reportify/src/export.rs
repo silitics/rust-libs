@@ -209,8 +209,9 @@ pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedRep
 /// Export `node`, nested in `nesting` reports and reached by following `depth` sources
 /// of standard errors.
 ///
-/// `depth` counts across erased reports reached as sources, so a cycle through them is
-/// bounded too.
+/// `depth` counts along the whole path from the root, across erased reports reached as
+/// sources and their causes and factors, so a cycle through them is bounded too, and so
+/// are sources that lead to reports whose causes lead to further sources.
 fn build_at(
     node: &dyn AnyReport,
     options: ExportOptions,
@@ -246,7 +247,7 @@ fn build_at(
     }
     let cause = match (context.cause(), erased_error, source_report) {
         _ if nested_omitted => None,
-        (Some(cause), _, _) => Some(build_at(cause.node(), options, 0, nesting + 1)),
+        (Some(cause), _, _) => Some(build_at(cause.node(), options, depth, nesting + 1)),
         (None, Some(erased), _) => Some(build_at(erased.node(), options, depth, nesting + 1)),
         (None, None, Some((erased, followed))) => {
             Some(build_at(erased.node(), options, followed, nesting + 1))
@@ -312,7 +313,7 @@ fn build_at(
             context
                 .factors()
                 .iter()
-                .map(|factor| build_at(factor.node(), options, 0, nesting + 1))
+                .map(|factor| build_at(factor.node(), options, depth, nesting + 1))
                 .collect()
         },
         nested_omitted: nested_omitted

@@ -1280,6 +1280,58 @@ fn wrappers_with_codes_are_rendered() {
     assert!(format!("{report:#}").contains("[E_OUTER]"));
 }
 
+/// Standard error with a chain of further sources below it.
+#[derive(Debug)]
+struct SourceChain(Option<Box<dyn std::error::Error + Send + Sync>>);
+
+impl SourceChain {
+    /// A chain of `n` further sources, ending in `last` if any.
+    fn new(n: usize, last: Option<ErasedReport>) -> Self {
+        let last = last.map(|last| Box::new(last) as Box<dyn std::error::Error + Send + Sync>);
+        Self((0..n).fold(last, |next, _| Some(Box::new(SourceChain(next)))))
+    }
+}
+
+impl std::fmt::Display for SourceChain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("link")
+    }
+}
+
+impl std::error::Error for SourceChain {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.as_deref().map(|next| next as _)
+    }
+}
+
+/// Verifies that rendering and export count the sources followed along a path through
+/// causes together, so that sources leading to reports whose causes lead to further
+/// sources stay bounded.
+#[test]
+fn sources_count_along_the_path_through_causes() {
+    on_small_stack(|| {
+        let mut erased = None;
+        for _ in 0..130 {
+            let report = Report::new(SourceChain::new(63, erased.take())).escalate(TestError(()));
+            erased = Some(ErasedReport::from(report));
+        }
+        let report = Report::new(erased.expect("the loop ran"));
+        let text = format!("{report:#}");
+        assert!(text.contains("further sources omitted"), "{text}");
+        assert!(text.matches("source: link").count() <= 64);
+        let mut exported = Some(report.export());
+        let mut sources = 0;
+        while let Some(report) = exported {
+            sources += report.sources.len();
+            exported = report.cause.map(|cause| *cause);
+        }
+        assert!(sources <= 64, "{sources}");
+        // Dropping recurses through `SourceChain`, which reportify cannot avoid for
+        // errors of other types, so leak the report instead.
+        std::mem::forget(report);
+    });
+}
+
 /// Nesting depth of the deep tests, which overflows [`on_small_stack`]'s stack if any
 /// traversal or drop recurses once per level.
 const DEEP: usize = 20_000;

@@ -61,14 +61,13 @@
 - Erasing a report no longer allocates.
 - Backtrace frame filtering no longer mistakes another crate's `reportify` module for
   reportify.
-
 - A message annotation no longer hides the error's own message.
 - `catch_unwind` no longer attaches the message, location, or backtrace of an earlier
   panic to a panic that ran no hook, such as one from `std::panic::resume_unwind`,
   unless its payload has the same type and message. The location and backtrace of a
   caught panic are best effort.
-- Rendering and export follow at most 64 sources of a standard error, so a cyclic source
-  chain no longer loops.
+- Rendering and export follow at most 64 sources of standard errors along any path from
+  the report, so a cyclic source chain no longer loops.
 - `Debug` output of fields redacts sensitive and secret values.
 - `catch_unwind` resolves backtrace symbols only for panics it catches and captures
   backtraces only if they are enabled, instead of resolving a backtrace for every panic

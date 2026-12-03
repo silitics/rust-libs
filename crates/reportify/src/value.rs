@@ -172,12 +172,10 @@ impl From<PathBuf> for Value {
 
 /// Structured field attached to a report.
 ///
-/// Its [`Debug`] output redacts sensitive and secret values, like rendering does. Its
-/// `Serialize` implementation, with the `serde` feature, does not; export reports with
-/// [`Report::export_with`](crate::Report::export_with) to redact them.
+/// Its [`Debug`] output redacts sensitive and secret values, like rendering does. To
+/// serialize fields, export the report with
+/// [`Report::export_with`](crate::Report::export_with), which redacts them.
 #[derive(Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Field {
     /// Field key.
     pub key: String,

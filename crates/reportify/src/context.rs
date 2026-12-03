@@ -144,8 +144,7 @@ impl Context {
     }
 
     /// Whether a backtrace was actually captured.
-    #[must_use]
-    pub fn has_backtrace(&self) -> bool {
+    pub(crate) fn has_backtrace(&self) -> bool {
         self.backtrace.is_captured()
     }
 
@@ -158,8 +157,7 @@ impl Context {
 
     /// Whether a span trace was actually captured.
     #[cfg(feature = "spantrace")]
-    #[must_use]
-    pub fn has_spantrace(&self) -> bool {
+    pub(crate) fn has_spantrace(&self) -> bool {
         self.spantrace.status() == SpanTraceStatus::CAPTURED
     }
 

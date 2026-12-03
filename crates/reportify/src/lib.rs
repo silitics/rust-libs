@@ -23,8 +23,8 @@
 //!
 //! A [`Report<E>`] pairs a typed `error: E`, the value a program branches on, with a
 //! [`Context`]: everything else needed to explain the failure. A context holds a
-//! narrative of [`Annotation`]s ([`Message`]s describing what happened,
-//! [`Suggestion`]s for what to do about it), structured [`Field`]s, a captured backtrace,
+//! narrative of [`Annotation`]s (messages describing what happened, suggestions for
+//! what to do about it), structured [`Field`]s, a captured backtrace,
 //! an optional cause, and any number of contributing factors.
 //!
 //! Sometimes there is no meaningful specific error type. Some failures will only ever be
@@ -46,7 +46,7 @@
 //! one, so a cause is never ambiguous about whether it actually led to the report: it
 //! did, since escalating is what produced the report in the first place.
 //!
-//! [`Report::with_factor`]/[`Report::with_factors`] attach one or more independent
+//! [`Report::factor`]/[`Report::factors`] attach one or more independent
 //! [`Context::factors`] instead, e.g., every validation error found, not just the first
 //! one. A factor makes no claim that it alone was necessary or sufficient, unlike a
 //! cause. A report can have a cause, factors, or both.
@@ -103,7 +103,7 @@
 //!
 //! `Debug` (`{report:?}`) renders a report as a tree, causes and factors nested under
 //! arrows, the way [`Report::escalate`] and
-//! [`Report::with_factor`]/[`Report::with_factors`] built them, with the sources of
+//! [`Report::factor`]/[`Report::factors`] built them, with the sources of
 //! wrapped standard errors and any captured backtraces and span traces. `Display` shows
 //! only the headline (`{report}`), or the tree without colors (`{report:#}`), so its
 //! output never depends on the terminal.
@@ -246,7 +246,7 @@ mod report;
 mod tests;
 mod value;
 
-pub use annotation::{Annotation, IntoMessage, IntoSuggestion, Message, Suggestion};
+pub use annotation::{Annotation, IntoText};
 pub use backtrace::Backtrace;
 pub use context::Context;
 pub use erased::ErasedReport;
@@ -255,7 +255,6 @@ pub use ext::{ErrorExt, ResultExt};
 pub use location::SourceLocation;
 pub use panic::{
     Panicked, PrettyPanicOptions, catch_unwind, install_panic_hook, install_pretty_panic_hook,
-    install_pretty_panic_hook_with,
 };
 pub use report::Report;
 pub use value::{Field, Value, Visibility};

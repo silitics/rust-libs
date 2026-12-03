@@ -5,7 +5,7 @@ use std::fmt::{Debug, Display};
 #[cfg(feature = "spantrace")]
 use tracing_error::SpanTrace;
 
-use crate::annotation::{Annotation, IntoMessage, IntoSuggestion};
+use crate::annotation::{Annotation, IntoText};
 use crate::backtrace::Backtrace;
 use crate::context::Context;
 use crate::erased::ErasedReport;
@@ -97,7 +97,7 @@ impl<E: Error> Report<E> {
     /// own. See [`Whatever`].
     #[track_caller]
     #[must_use]
-    pub fn whatever(description: impl IntoMessage) -> Self
+    pub fn whatever(description: impl IntoText) -> Self
     where
         E: Whatever,
     {
@@ -119,13 +119,13 @@ impl<E: Error> Report<E> {
     /// Add a message describing what was being attempted, or what happened.
     #[track_caller]
     #[must_use]
-    pub fn message(mut self, message: impl IntoMessage) -> Self {
-        let message = message.into_message();
+    pub fn message(mut self, message: impl IntoText) -> Self {
+        let text = message.into_text();
         let location = SourceLocation::caller();
-        self.inner.context.annotations.push(Annotation::Message {
-            text: message.text,
-            location,
-        });
+        self.inner
+            .context
+            .annotations
+            .push(Annotation::Message { text, location });
         self
     }
 
@@ -142,13 +142,13 @@ impl<E: Error> Report<E> {
     /// ```
     #[track_caller]
     #[must_use]
-    pub fn suggestion(mut self, suggestion: impl IntoSuggestion) -> Self {
-        let suggestion = suggestion.into_suggestion();
+    pub fn suggestion(mut self, suggestion: impl IntoText) -> Self {
+        let text = suggestion.into_text();
         let location = SourceLocation::caller();
-        self.inner.context.annotations.push(Annotation::Suggestion {
-            text: suggestion.text,
-            location,
-        });
+        self.inner
+            .context
+            .annotations
+            .push(Annotation::Suggestion { text, location });
         self
     }
 
@@ -197,7 +197,7 @@ impl<E: Error> Report<E> {
     /// or sufficient. It is simply attached alongside this report. See
     /// [`Context::factors`](crate::Context::factors).
     #[must_use]
-    pub fn with_factor(mut self, factor: impl Into<ErasedReport>) -> Self {
+    pub fn factor(mut self, factor: impl Into<ErasedReport>) -> Self {
         self.inner.context.factors.push(factor.into());
         self
     }
@@ -215,11 +215,11 @@ impl<E: Error> Report<E> {
     ///     Report::<FieldError>::whatever("email is not a valid address"),
     ///     Report::<FieldError>::whatever("password must be at least 8 characters"),
     /// ];
-    /// let report = Report::<ValidationError>::whatever("validation failed").with_factors(problems);
+    /// let report = Report::<ValidationError>::whatever("validation failed").factors(problems);
     /// assert_eq!(report.context().factors().len(), 2);
     /// ```
     #[must_use]
-    pub fn with_factors<I>(mut self, factors: I) -> Self
+    pub fn factors<I>(mut self, factors: I) -> Self
     where
         I: IntoIterator,
         I::Item: Into<ErasedReport>,
@@ -271,6 +271,13 @@ impl<E: Error> Report<E> {
         }
     }
 
+    /// Stable code of the report: the code set with [`Report::code`], or else the error's
+    /// own [`Error::code`], if any.
+    #[must_use]
+    pub fn error_code(&self) -> Option<&'static str> {
+        self.inner.context.code.or_else(|| self.inner.error.code())
+    }
+
     /// Export this report for machine consumption, redacting sensitive and secret fields.
     ///
     /// Equivalent to `self.export_with(ExportOptions::default())`. See
@@ -291,7 +298,7 @@ impl<E: Error> Report<E> {
     /// let report = Report::<AuthError>::whatever("login failed").secret_field("token", "abc123");
     /// assert!(report.export().fields[0].redacted);
     ///
-    /// let options = ExportOptions::new().with_secrets();
+    /// let options = ExportOptions::new().include_secrets();
     /// assert!(!report.export_with(options).fields[0].redacted);
     /// ```
     #[must_use]

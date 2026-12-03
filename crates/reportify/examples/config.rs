@@ -26,7 +26,7 @@ fn cause_only() -> Report<ConfigError> {
 fn factors_only() -> Report<ConfigError> {
     Report::<ConfigError>::whatever("configuration is invalid")
         .field("path", "config.toml")
-        .with_factors(vec![
+        .factors(vec![
             Report::<ValidationError>::whatever("port must be between 1 and 65535"),
             Report::<ValidationError>::whatever("unknown log level `verbos`"),
         ])

@@ -91,18 +91,18 @@ impl Error for UncaughtPanic {
     }
 }
 
-/// Options for [`install_pretty_panic_hook_with`].
+/// Options for [`install_pretty_panic_hook`].
 ///
 /// `#[non_exhaustive]`, so a new option can be added later without breaking existing
-/// callers. Build one with [`PrettyPanicOptions::new`] and the `with_*` methods rather
+/// callers. Build one with [`PrettyPanicOptions::new`] and the builder methods rather
 /// than a struct literal.
 ///
 /// ```
 /// use reportify::PrettyPanicOptions;
 ///
 /// let options = PrettyPanicOptions::new()
-///     .with_report_to("https://github.com/example/example/issues/new")
-///     .with_field("version", env!("CARGO_PKG_VERSION"));
+///     .report_to("https://github.com/example/example/issues/new")
+///     .field("version", env!("CARGO_PKG_VERSION"));
 /// ```
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -121,7 +121,7 @@ impl PrettyPanicOptions {
     /// Where to report a panic as a bug, e.g., an issue tracker URL. Shown as a
     /// suggestion alongside every rendered panic.
     #[must_use]
-    pub fn with_report_to(mut self, report_to: impl Into<String>) -> Self {
+    pub fn report_to(mut self, report_to: impl Into<String>) -> Self {
         self.report_to = Some(report_to.into());
         self
     }
@@ -129,7 +129,7 @@ impl PrettyPanicOptions {
     /// Attach information useful for a bug report, e.g., the application's own version
     /// (reportify only knows its own), shown as a field alongside every rendered panic.
     #[must_use]
-    pub fn with_field(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn field(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.fields.push((key.into(), value.into()));
         self
     }
@@ -210,7 +210,7 @@ fn style_footer_suggestion(text: &str, _color: ColorMode) -> String {
 }
 
 /// Append the globally configured fields and `report_to` suggestion (set via
-/// [`install_pretty_panic_hook_with`]), if any were configured, as a plain-text footer
+/// [`install_pretty_panic_hook`]), if any were configured, as a plain-text footer
 /// after `rendered`. A no-op if pretty panic printing was never installed. Used to give a
 /// panic built from an already-existing [`Report`] (e.g.
 /// [`ResultExt::expect_ok`](crate::ResultExt::expect_ok)) the same footer an ordinary
@@ -385,24 +385,7 @@ pub fn install_panic_hook() {
 /// [`install_panic_hook`] instead.
 ///
 /// Same eager-install rationale as [`install_panic_hook`]: call this once, near the top
-/// of `main`, before spawning any other threads. Shorthand for
-/// [`install_pretty_panic_hook_with`] with the default, empty [`PrettyPanicOptions`]; use
-/// that instead to point at an issue tracker or attach fields like the application's
-/// own version.
-///
-/// ```
-/// use reportify::{catch_unwind, install_pretty_panic_hook};
-///
-/// install_pretty_panic_hook();
-///
-/// let result = catch_unwind(|| 1 + 1);
-/// assert_eq!(result.unwrap(), 2);
-/// ```
-pub fn install_pretty_panic_hook() {
-    install_pretty_panic_hook_with(PrettyPanicOptions::default());
-}
-
-/// Like [`install_pretty_panic_hook`], with [`PrettyPanicOptions`] to point at an issue
+/// of `main`, before spawning any other threads. [`PrettyPanicOptions`] point at an issue
 /// tracker or attach fields, e.g., the application's own version, to every rendered
 /// panic.
 ///
@@ -410,18 +393,18 @@ pub fn install_pretty_panic_hook() {
 /// is not installed yet) but do not replace already-set options.
 ///
 /// ```
-/// use reportify::{PrettyPanicOptions, catch_unwind, install_pretty_panic_hook_with};
+/// use reportify::{PrettyPanicOptions, catch_unwind, install_pretty_panic_hook};
 ///
-/// install_pretty_panic_hook_with(
+/// install_pretty_panic_hook(
 ///     PrettyPanicOptions::new()
-///         .with_report_to("https://github.com/example/example/issues/new")
-///         .with_field("version", env!("CARGO_PKG_VERSION")),
+///         .report_to("https://github.com/example/example/issues/new")
+///         .field("version", env!("CARGO_PKG_VERSION")),
 /// );
 ///
 /// let result = catch_unwind(|| 1 + 1);
 /// assert_eq!(result.unwrap(), 2);
 /// ```
-pub fn install_pretty_panic_hook_with(options: PrettyPanicOptions) {
+pub fn install_pretty_panic_hook(options: PrettyPanicOptions) {
     ensure_hook_installed();
     let _ = PRETTY_PRINT.set(options);
 }

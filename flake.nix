@@ -22,6 +22,7 @@
               git
               mise
               cargo-deny
+              cargo-hack
               cargo-semver-checks
               curl
               taplo

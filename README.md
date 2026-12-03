@@ -44,3 +44,5 @@ git push origin anyver-v0.2.0
 ```
 
 The Release workflow checks that the tag matches the crate's version, runs the crate's tests, and publishes the crate to crates.io. It authenticates through crates.io trusted publishing and runs in the `crates-io` environment, so each crate must list this repository's `release.yml` workflow as a trusted publisher on crates.io.
+
+Trusted publishing only works for crates that already exist on crates.io. Publish the first release of a new crate by hand with `cargo publish -p <crate>` and an API token of an owner of the crate. Then add the trusted publisher on crates.io: repository `silitics/rust-libs`, workflow `release.yml`, environment `crates-io`. Later releases go through the Release workflow.

@@ -1,4 +1,10 @@
 /target
 
+# Fuzzing output, in case a fuzz package lacks its own .gitignore
+/crates/*/fuzz/target
+/crates/*/fuzz/corpus
+/crates/*/fuzz/artifacts
+/crates/*/fuzz/coverage
+
 # direnv
 .direnv

@@ -1,6 +1,6 @@
 [package]
 name = "si-fs"
-version = "0.1.0"
+version = "0.2.0"
 description = "Replace files atomically and durably, so that a crash leaves either the old or the new content."
 edition = "2024"
 rust-version = "1.85"

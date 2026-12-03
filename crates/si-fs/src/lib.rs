@@ -49,7 +49,8 @@
 //! - All functions block. Asynchronous code should call them on a blocking thread, e.g.,
 //!   with `tokio::task::spawn_blocking`.
 //! - Errors are [`io::Error`]s without the path, like those of [`std::fs`]. Add the path
-//!   where the error is reported.
+//!   where the error is reported. [`AtomicFile::commit`] returns a [`CommitError`], which
+//!   tells whether the destination was replaced and converts into an [`io::Error`].
 
 use std::fs::{self, File};
 use std::io::{self, IoSlice, Write};
@@ -127,17 +128,30 @@ impl AtomicFile {
     /// Fails before replacing the destination if the content cannot be synchronized or
     /// renamed, in which case the temporary file is removed. Fails after replacing the
     /// destination if a directory cannot be synchronized, in which case the new content
-    /// is in place but may not survive a crash.
-    pub fn commit(self) -> io::Result<()> {
+    /// is in place but may not survive a crash. [`CommitError::is_replaced`] tells the
+    /// two apart.
+    pub fn commit(self) -> Result<(), CommitError> {
         let Self {
             mut temporary,
             path,
             directories_to_sync,
         } = self;
-        temporary.flush()?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&path).map_err(|error| error.error)?;
-        directories_to_sync.iter().try_for_each(sync_dir)
+        let before = |error| CommitError {
+            error,
+            replaced: false,
+        };
+        temporary.flush().map_err(before)?;
+        temporary.as_file().sync_all().map_err(before)?;
+        temporary
+            .persist(&path)
+            .map_err(|error| before(error.error))?;
+        directories_to_sync
+            .iter()
+            .try_for_each(sync_dir)
+            .map_err(|error| CommitError {
+                error,
+                replaced: true,
+            })
     }
 }
 
@@ -152,6 +166,57 @@ impl Write for AtomicFile {
 
     fn flush(&mut self) -> io::Result<()> {
         self.temporary.flush()
+    }
+}
+
+/// Error committing an [`AtomicFile`].
+///
+/// Converts into the underlying [`io::Error`], so that `?` works in functions returning
+/// [`io::Result`].
+#[derive(Debug)]
+pub struct CommitError {
+    /// Underlying error.
+    error: io::Error,
+    /// Whether the destination was replaced before the error.
+    replaced: bool,
+}
+
+impl CommitError {
+    /// Whether the destination was replaced before the error.
+    ///
+    /// If it was, the destination has the new content, which may not survive a crash.
+    /// Otherwise, the destination is untouched.
+    #[must_use]
+    pub fn is_replaced(&self) -> bool {
+        self.replaced
+    }
+
+    /// Kind of the underlying error.
+    #[must_use]
+    pub fn kind(&self) -> io::ErrorKind {
+        self.error.kind()
+    }
+}
+
+impl std::fmt::Display for CommitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.replaced {
+            f.write_str("replaced the file, but unable to make the replacement durable")
+        } else {
+            f.write_str("unable to replace the file")
+        }
+    }
+}
+
+impl std::error::Error for CommitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<CommitError> for io::Error {
+    fn from(error: CommitError) -> Self {
+        error.error
     }
 }
 
@@ -279,12 +344,13 @@ impl AtomicFileOptions {
 ///
 /// # Errors
 ///
-/// Fails if the file cannot be created, written, or committed. See
-/// [`AtomicFile::commit`].
+/// Fails if the file cannot be created, written, or committed. The error does not tell
+/// whether a failed commit replaced the file. Use [`AtomicFile::commit`] where that
+/// matters.
 pub fn write_atomic(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let mut file = AtomicFile::create(path)?;
     file.write_all(contents.as_ref())?;
-    file.commit()
+    Ok(file.commit()?)
 }
 
 /// Make changes to the entries of the directory at `path` durable, such as files created,
@@ -314,6 +380,22 @@ mod tests {
     use std::io::{self, Write};
 
     use super::{AtomicFile, sync_dir, write_atomic};
+
+    /// Verifies that a commit that fails to replace the destination says so and removes
+    /// the temporary file.
+    #[test]
+    fn failed_replacements_are_reported() {
+        let directory = tempfile::tempdir().expect("temporary directories can be created");
+        let path = directory.path().join("file.txt");
+        let file = AtomicFile::create(&path).expect("the file can be created");
+        fs::create_dir(&path).expect("the directory can be created");
+        let error = file
+            .commit()
+            .expect_err("a file cannot replace a directory");
+        assert!(!error.is_replaced());
+        assert_eq!(entries(directory.path()), ["file.txt"]);
+        assert!(path.is_dir());
+    }
 
     /// Verifies that writing creates a file and replaces its content.
     #[test]
@@ -458,8 +540,9 @@ mod tests {
         AtomicFile::options()
             .mode(0o600)
             .create(&private)
-            .and_then(AtomicFile::commit)
-            .expect("the file can be written");
+            .expect("the file can be created")
+            .commit()
+            .expect("the file can be committed");
         assert_eq!(mode(&private), 0o600);
     }
 

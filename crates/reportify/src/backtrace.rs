@@ -36,6 +36,38 @@ impl Backtrace {
         Self(std::backtrace::Backtrace::capture())
     }
 
+    /// Capture a backtrace if enabled, deferring symbol resolution to [`Self::resolve`].
+    #[cfg(feature = "backtrace")]
+    pub(crate) fn capture_unresolved() -> Self {
+        Self(if enabled() {
+            Some(backtrace::Backtrace::new_unresolved())
+        } else {
+            None
+        })
+    }
+
+    /// Capture a backtrace if enabled. The standard library resolves symbols lazily.
+    #[cfg(not(feature = "backtrace"))]
+    pub(crate) fn capture_unresolved() -> Self {
+        Self::capture()
+    }
+
+    /// Resolve the symbols of a backtrace captured with [`Self::capture_unresolved`].
+    #[cfg(feature = "backtrace")]
+    pub(crate) fn resolve(&mut self) {
+        if let Some(backtrace) = &mut self.0 {
+            backtrace.resolve();
+        }
+    }
+
+    /// Resolve the symbols of a backtrace captured with [`Self::capture_unresolved`].
+    #[cfg(not(feature = "backtrace"))]
+    #[allow(
+        clippy::unused_self,
+        reason = "matches the method with the `backtrace` feature"
+    )]
+    pub(crate) fn resolve(&mut self) {}
+
     /// A backtrace that was not captured.
     #[cfg(feature = "backtrace")]
     pub(crate) fn disabled() -> Self {
@@ -266,10 +298,16 @@ fn render_skipped(
     Ok(())
 }
 
-/// Whether a symbol belongs to reportify itself, including its generic implementations.
+/// Whether a symbol names a path in reportify, e.g., `reportify::Report::new` or
+/// `<reportify[1a2b3c]::Report<E>>::new`, but not a path in a crate whose name only
+/// contains `reportify`.
 #[cfg(feature = "backtrace")]
 fn is_reportify(name: &str) -> bool {
-    name.starts_with("reportify::") || name.starts_with("<reportify::")
+    name.match_indices("reportify").any(|(index, _)| {
+        let before = name[..index].chars().next_back();
+        let after = name[index + "reportify".len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && matches!(after, Some(':' | '['))
+    })
 }
 
 /// Whether a frame belongs to Rust's own panic machinery rather than to reportify or the

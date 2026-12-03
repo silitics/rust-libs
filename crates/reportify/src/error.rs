@@ -37,6 +37,14 @@ pub trait Error: 'static + Send + Sync + Debug {
     fn source_error(&self) -> Option<&(dyn StdError + 'static)> {
         None
     }
+
+    /// This error as a standard error, if it is one.
+    ///
+    /// Lets an [`ErasedReport`](crate::ErasedReport) expose the error itself as its
+    /// source when a message annotation hides the error's own message.
+    fn as_std_error(&self) -> Option<&(dyn StdError + 'static)> {
+        None
+    }
 }
 
 impl<E> Error for E
@@ -49,6 +57,10 @@ where
 
     fn source_error(&self) -> Option<&(dyn StdError + 'static)> {
         self.source()
+    }
+
+    fn as_std_error(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self)
     }
 }
 

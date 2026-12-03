@@ -913,6 +913,10 @@ fn messages_keep_the_error_message_visible() {
     let exported = report.export();
     assert_eq!(exported.headline, "unable to read configuration");
     assert_eq!(exported.error_message.as_deref(), Some("disk on fire"));
+    let error: Box<dyn std::error::Error + Send + Sync> = report.into();
+    assert_eq!(error.to_string(), "unable to read configuration");
+    let source = error.source().expect("the hidden error is the source");
+    assert_eq!(source.to_string(), "disk on fire");
 }
 
 #[test]
@@ -934,8 +938,15 @@ fn erased_reports_inside_standard_errors_are_rendered_in_full() {
         .whatever::<OtherError>("outer failure")
         .expect_err("the operation fails");
     let text = format!("{report:#}");
-    assert!(text.contains("inner failure"), "{text}");
+    assert_eq!(text.matches("inner failure").count(), 1, "{text}");
     assert!(text.contains("attempt: 3"), "{text}");
+    let exported = report.export();
+    let wrapper = exported.cause.expect("the I/O error is the cause");
+    let inner = wrapper
+        .cause
+        .expect("the wrapped report is exported as a report");
+    assert_eq!(inner.headline, "inner failure");
+    assert_eq!(inner.fields[0].key, "attempt");
 }
 
 #[test]
@@ -974,4 +985,30 @@ fn catch_unwind_ignores_captures_of_other_panics() {
     }))
     .expect_err("the closure resumes unwinding");
     assert_eq!(report.to_string(), "a resumed panic");
+}
+
+/// A standard error that is its own source.
+#[derive(Debug)]
+struct CyclicError;
+
+impl std::fmt::Display for CyclicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cyclic")
+    }
+}
+
+impl std::error::Error for CyclicError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self)
+    }
+}
+
+#[test]
+fn cyclic_source_chains_are_truncated() {
+    let report = Report::new(CyclicError);
+    let text = format!("{report:#}");
+    assert!(text.contains("further sources omitted"), "{text}");
+    let exported = report.export();
+    assert_eq!(exported.sources.len(), 64);
+    assert!(exported.sources_truncated);
 }

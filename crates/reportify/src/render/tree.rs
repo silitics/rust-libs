@@ -50,7 +50,8 @@ const ASCII: Connectors = Connectors {
 enum Child<'a> {
     Line(String),
     Report(&'a dyn AnyReport, ReportKind),
-    Source(&'a (dyn StdError + 'static)),
+    /// A source of a standard error and its position in the source chain.
+    Source(&'a (dyn StdError + 'static), usize),
 }
 
 /// Whether a nested report was reached through [`Context::cause`] or
@@ -111,6 +112,12 @@ pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
 
 impl<'a> Renderer<'a> {
     fn render_report(&mut self, node: &'a dyn AnyReport, prefix_len: usize) {
+        // A report that only wraps an erased report adds nothing but a duplicate line, so
+        // render the erased report in its place.
+        let node = match node.error_as_erased() {
+            Some(erased) if is_bare(node.context()) => erased.node(),
+            _ => node,
+        };
         let context = node.context();
         let headline = node.headline();
         let styled_headline = match node.error_code() {
@@ -169,7 +176,7 @@ impl<'a> Renderer<'a> {
         // trip through a standard error, so render it in full.
         match erased_error {
             Some(erased) => children.push(Child::Report(erased.node(), ReportKind::Cause)),
-            None => children.extend(node.error_source().map(source_child)),
+            None => children.extend(node.error_source().map(|source| source_child(source, 1))),
         }
         for factor in context.factors() {
             children.push(Child::Report(factor.node(), ReportKind::Factor));
@@ -227,12 +234,13 @@ impl<'a> Renderer<'a> {
                     self.out.push_str(kind.label());
                     self.render_report(report, kind.label().chars().count());
                 }
-                Child::Source(source) => {
+                Child::Source(source, depth) => {
                     const LABEL: &str = "source: ";
                     self.out.push_str(LABEL);
                     let wrapped = self.wrap(&source.to_string(), LABEL.len());
                     push_multiline(&mut self.out, &self.indent, &wrapped);
-                    self.render_children(source.source().map(source_child).into_iter().collect());
+                    let next = source.source().map(|next| source_child(next, depth + 1));
+                    self.render_children(next.into_iter().collect());
                 }
             }
 
@@ -351,12 +359,23 @@ fn style_suggestion(_color: ColorMode, text: &str) -> String {
     format!("suggestion: {text}")
 }
 
-/// The child for a standard error reached as a source: an erased report in full, or
-/// else the error's message with its own sources below it.
-fn source_child<'a>(source: &'a (dyn StdError + 'static)) -> Child<'a> {
+/// Whether a context has nothing to show besides its location and backtrace.
+fn is_bare(context: &Context) -> bool {
+    context.annotations().is_empty()
+        && context.fields().is_empty()
+        && context.cause().is_none()
+        && context.factors().is_empty()
+}
+
+/// The child for a standard error reached as the `depth`-th source: an erased report in
+/// full, or else the error's message with its own sources below it.
+fn source_child<'a>(source: &'a (dyn StdError + 'static), depth: usize) -> Child<'a> {
+    if depth > crate::erased::MAX_SOURCES {
+        return Child::Line("further sources omitted".to_owned());
+    }
     match crate::erased::as_erased(source) {
         Some(erased) => Child::Report(erased.node(), ReportKind::Cause),
-        None => Child::Source(source),
+        None => Child::Source(source, depth),
     }
 }
 

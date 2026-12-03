@@ -131,6 +131,10 @@ pub trait ResultExt<T, Err: Error> {
     /// The rendered report is the event's message; `error.type` and `error.code` (when
     /// the error has one) are attached as separate `tracing` fields, so a structured
     /// subscriber can filter or group on them without parsing the message text.
+    ///
+    /// The event's target is `reportify::ext`, not the caller's module, so filters for
+    /// the caller's module do not apply to it. Log through `tracing` directly where that
+    /// matters, e.g., `tracing::error!("{report:#}")`.
     fn log_error(self) -> Option<T>;
 
     /// Log the report at warning level, if any, and return the value.

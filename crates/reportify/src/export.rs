@@ -1,7 +1,7 @@
 //! Machine-readable export of a [`Report`](crate::Report), with redaction.
 
 use crate::annotation::Annotation;
-use crate::erased::AnyReport;
+use crate::erased::{AnyReport, MAX_SOURCES};
 use crate::value::{Value, Visibility};
 
 /// Options controlling machine export.
@@ -167,7 +167,11 @@ pub struct ExportedReport {
     pub error_message: Option<String>,
     /// Messages of the chain of standard errors below the error, from
     /// [`Error::source_error`](crate::Error::source_error), outermost first.
+    ///
+    /// At most 64 sources are exported, as a source chain can be cyclic.
     pub sources: Vec<String>,
+    /// Whether the chain has more sources than [`ExportedReport::sources`] holds.
+    pub sources_truncated: bool,
     /// The report's narrative.
     pub annotations: Vec<ExportedAnnotation>,
     /// Structured fields, redacted according to the requested [`ExportOptions`].
@@ -181,6 +185,9 @@ pub struct ExportedReport {
     /// `spantrace` feature; without it, always `None`.
     pub spantrace: Option<Vec<ExportedSpan>>,
     /// The report this report was escalated from, if any, recursively exported.
+    ///
+    /// Without one, this is an erased report found as the error or among its sources,
+    /// e.g., after a round trip through a standard error.
     pub cause: Option<Box<ExportedReport>>,
     /// Independent, contributing factors attached to this report, recursively exported.
     pub factors: Vec<ExportedReport>,
@@ -190,14 +197,23 @@ pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedRep
     let context = node.context();
     let erased_error = node.error_as_erased();
     let mut sources = Vec::new();
+    let mut sources_truncated = false;
+    let mut source_report = None;
     if erased_error.is_none() {
         let mut source = node.error_source();
         while let Some(error) = source {
+            // An erased report among the sources continues the chain as a report.
+            if let Some(erased) = crate::erased::as_erased(error) {
+                source_report = Some(erased);
+                break;
+            }
+            if sources.len() == MAX_SOURCES {
+                sources_truncated = true;
+                break;
+            }
             sources.push(error.to_string());
             source = error.source();
         }
-        // Sources are exported as their messages, including erased reports among them;
-        // render the report to see them in full.
     }
     ExportedReport {
         error_type: node.error_type_name().to_owned(),
@@ -205,6 +221,7 @@ pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedRep
         headline: node.headline(),
         error_message: node.error_message().map(ToString::to_string),
         sources,
+        sources_truncated,
         annotations: context
             .annotations()
             .iter()
@@ -248,11 +265,12 @@ pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedRep
         }),
         #[cfg(not(feature = "spantrace"))]
         spantrace: None,
-        // An erased report as the error is the report it came from, so export it as the
-        // cause unless the report has one of its own.
+        // An erased report as the error or among the sources is the report it came from,
+        // so export it as the cause unless the report has one of its own.
         cause: context
             .cause()
             .or(erased_error)
+            .or(source_report)
             .map(|cause| Box::new(build(cause.node(), options))),
         factors: context
             .factors()

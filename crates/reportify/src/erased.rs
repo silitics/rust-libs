@@ -22,6 +22,7 @@ pub(crate) trait AnyReport: Send + Sync {
     fn error_message(&self) -> Option<&dyn Display>;
     fn error_code(&self) -> Option<&'static str>;
     fn error_source(&self) -> Option<&(dyn StdError + 'static)>;
+    fn error_as_std(&self) -> Option<&(dyn StdError + 'static)>;
     fn error_any(&self) -> &dyn Any;
     fn context(&self) -> &Context;
 
@@ -55,6 +56,12 @@ pub(crate) trait AnyReport: Send + Sync {
     }
 }
 
+/// Most sources of a standard error that rendering and export follow.
+///
+/// A standard error can return itself or an earlier error as its source, so following
+/// the chain needs a bound.
+pub(crate) const MAX_SOURCES: usize = 64;
+
 /// A standard error as an erased report, if it is one or an I/O error wrapping one.
 ///
 /// I/O errors are the most common way for a report to cross a standard error boundary,
@@ -87,6 +94,10 @@ impl<E: Error> AnyReport for Report<E> {
 
     fn error_source(&self) -> Option<&(dyn StdError + 'static)> {
         self.error().source_error()
+    }
+
+    fn error_as_std(&self) -> Option<&(dyn StdError + 'static)> {
+        self.error().as_std_error()
     }
 
     fn error_any(&self) -> &dyn Any {
@@ -181,14 +192,30 @@ impl Debug for ErasedReport {
 
 /// An erased report is a standard error, so it can go where an API expects one.
 ///
-/// Its [`source`](StdError::source) is the report's cause, or else the source of its
-/// error. Factors are not sources; they appear when the report is rendered, e.g.,
+/// Its [`source`](StdError::source) is the report's cause, or else the error itself if a
+/// message annotation hides the error's own message, or else the source of its error.
+/// With a cause, the error's own sources are visible only when rendering the report.
+/// Factors are not sources; they appear when the report is rendered, e.g.,
 /// through [`Debug`].
+///
+/// How much of a report survives a round trip through a standard error depends on the
+/// consumer. Rendering finds erased reports among the sources, and inside
+/// [`std::io::Error`]s, and renders them in full. Export does the same for the error
+/// itself, but exports other sources as messages. Generic source traversal does not reach
+/// a report inside an [`std::io::Error`], as an I/O error's source is the source of the
+/// error it wraps, not that error.
 impl StdError for ErasedReport {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self.context().cause() {
-            Some(cause) => Some(cause),
-            None => self.inner.error_source(),
+        if let Some(cause) = self.context().cause() {
+            return Some(cause);
+        }
+        // A message annotation as the headline hides the error's own message, so expose
+        // the error itself, which continues the chain with its own sources.
+        let hidden = crate::annotation::headline(self.context().annotations()).is_some()
+            && self.inner.error_message().is_some();
+        match self.inner.error_as_std() {
+            Some(error) if hidden => Some(error),
+            _ => self.inner.error_source(),
         }
     }
 }

@@ -13,7 +13,9 @@
 //! runs no hook. So [`catch_unwind`] clears the capture before running its closure and
 //! uses a capture only if it matches the caught payload's type and message. Otherwise,
 //! the report has the payload's message, the location of the [`catch_unwind`] call, and
-//! no backtrace.
+//! no backtrace. A panic caught inside the closure followed by `resume_unwind` with a
+//! payload of the same type and message still gets the earlier capture, so the location
+//! and backtrace are best effort.
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::fmt::{Debug, Display};
@@ -46,12 +48,16 @@ thread_local! {
     static LAST_PANIC: RefCell<Option<PanicCapture>> = const { RefCell::new(None) };
 }
 
-/// Payload for a panic whose message is already a fully rendered report, e.g., from
-/// [`ResultExt::assert_ok`](crate::ResultExt::assert_ok). The installed hook prints this
-/// directly instead of handing it to the default hook, which would otherwise wrap it in
-/// its own "thread panicked at" banner and, with `RUST_BACKTRACE` set, a second, raw,
-/// unfiltered backtrace right below the one already inside the rendered text.
-struct RenderedPanic(String);
+thread_local! {
+    /// Text of a panic whose message is already a fully rendered report, e.g., from
+    /// [`ResultExt::assert_ok`](crate::ResultExt::assert_ok). The installed hook prints
+    /// such a panic's message directly instead of handing it to the default hook, which
+    /// would otherwise wrap it in its own "thread panicked at" banner and, with
+    /// `RUST_BACKTRACE` set, a second, raw, unfiltered backtrace right below the one
+    /// already inside the rendered text. The payload itself stays a plain `String`, so
+    /// other hooks and panic consumers can read the message.
+    static RENDERED_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 /// Panic with an already-rendered message, formatted as cleanly as an uncaught panic can
 /// be: printed as-is by the installed hook, with none of the default hook's own
@@ -59,7 +65,8 @@ struct RenderedPanic(String);
 #[track_caller]
 pub(crate) fn panic_rendered(text: String) -> ! {
     ensure_hook_installed();
-    std::panic::panic_any(RenderedPanic(text))
+    let _ = RENDERED_PANIC.try_with(|cell| *cell.borrow_mut() = Some(text.clone()));
+    std::panic::panic_any(text)
 }
 
 /// Marker error type for an ordinary, uncaught panic rendered by
@@ -127,12 +134,13 @@ impl PrettyPanicOptions {
     }
 }
 
-/// Render an ordinary (non-[`RenderedPanic`]) panic the same way a [`Report`] renders,
-/// for [`install_pretty_panic_hook`]. Captures its own backtrace/span trace independently
-/// of the ones captured for `catch_unwind`'s benefit, rather than sharing them, since
-/// `std::backtrace::Backtrace` (used without the `backtrace` feature) is not `Clone`;
-/// panicking is already the slow, exceptional path, so capturing twice is a fine trade
-/// for not threading a shared, cloneable capture through the rest of the crate.
+/// Render an ordinary panic, one without a pre-rendered message, the same way a
+/// [`Report`] renders, for [`install_pretty_panic_hook`]. Captures its own backtrace/span
+/// trace independently of the ones captured for `catch_unwind`'s benefit, rather than
+/// sharing them, since `std::backtrace::Backtrace` (used without the `backtrace` feature)
+/// is not `Clone`; panicking is already the slow, exceptional path, so capturing twice is
+/// a fine trade for not threading a shared, cloneable capture through the rest of the
+/// crate.
 fn render_uncaught_panic(
     info: &PanicHookInfo<'_>,
     message: &str,
@@ -217,14 +225,13 @@ fn ensure_hook_installed() {
     INSTALLED.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
-            let rendered = info.payload().downcast_ref::<RenderedPanic>();
-            let message = rendered.map_or_else(
-                || {
-                    info.payload_as_str()
-                        .map_or_else(|| "thread panicked".to_owned(), str::to_owned)
-                },
-                |rendered| rendered.0.clone(),
-            );
+            let payload_text = info.payload_as_str();
+            let rendered = RENDERED_PANIC
+                .try_with(|cell| cell.borrow_mut().take())
+                .ok()
+                .flatten()
+                .filter(|text| Some(text.as_str()) == payload_text);
+            let message = payload_text.unwrap_or("thread panicked").to_owned();
 
             // Not `.map(|options| ...)`/`.then(|| ...)`: a closure passed to either is a
             // real, uninlined call in a debug build, and its own frame does not contain
@@ -245,7 +252,9 @@ fn ensure_hook_installed() {
             let capture = PanicCapture {
                 payload_type: info.payload().type_id(),
                 location: info.location().map(SourceLocation::from_std),
-                backtrace: Backtrace::force_capture(),
+                // Resolving symbols is expensive, so only a panic `catch_unwind` catches
+                // pays for it.
+                backtrace: Backtrace::capture_unresolved(),
                 #[cfg(feature = "spantrace")]
                 spantrace: SpanTrace::capture(),
                 message,
@@ -256,7 +265,7 @@ fn ensure_hook_installed() {
             // Ignore write errors: panicking in a panic hook aborts the process.
             match (rendered, pretty) {
                 (Some(rendered), _) => {
-                    let _ = writeln!(std::io::stderr(), "{}", rendered.0);
+                    let _ = writeln!(std::io::stderr(), "{rendered}");
                 }
                 (None, Some(text)) => {
                     let _ = writeln!(std::io::stderr(), "{text}");
@@ -403,8 +412,16 @@ pub fn install_pretty_panic_hook_with(options: PrettyPanicOptions) {
     let _ = PRETTY_PRINT.set(options);
 }
 
-/// Run `f`, catching a panic (if any) as a [`Report<Panicked>`] with a correct backtrace
-/// and location, instead of the ones `std::panic::catch_unwind` alone can recover.
+/// Run `f`, catching a panic (if any) as a [`Report<Panicked>`] with the panic's location
+/// and backtrace, which `std::panic::catch_unwind` alone cannot recover.
+///
+/// The backtrace is captured if backtraces are enabled, like for any report. The
+/// location and backtrace are best effort. They come from reportify's panic hook,
+/// which `std::panic::resume_unwind` does not run. A report uses the hook's capture only
+/// if it matches the caught payload's type and, for string payloads, its message.
+/// Otherwise, it has the location of the `catch_unwind` call and no backtrace. So if `f`
+/// catches a panic itself and then resumes unwinding with a payload of the same type and
+/// message, the report shows the earlier panic's location and backtrace.
 ///
 /// # Errors
 ///
@@ -440,10 +457,13 @@ where
             };
             let payload = Mutex::new(payload);
             let report = match capture {
-                Some(capture) => Report::from_capture(
+                Some(mut capture) => Report::from_capture(
                     Panicked { payload },
                     capture.location.unwrap_or_else(SourceLocation::caller),
-                    capture.backtrace,
+                    {
+                        capture.backtrace.resolve();
+                        capture.backtrace
+                    },
                     #[cfg(feature = "spantrace")]
                     capture.spantrace,
                 ),

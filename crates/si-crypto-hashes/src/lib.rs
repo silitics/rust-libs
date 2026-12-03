@@ -13,10 +13,10 @@
 //! let digest = HashDigest::<Arc<[u8]>>::from_str(expected).unwrap();
 //! assert_eq!(digest.algorithm(), HashAlgorithm::Sha256);
 //!
-//! // The legacy feature changes the output format; both formats can be parsed.
-//! let formatted = digest.to_string();
-//! let parsed = HashDigest::<Arc<[u8]>>::from_str(&formatted).unwrap();
-//! assert_eq!(parsed, digest);
+//! // Both the current and the legacy format can be parsed.
+//! let legacy = digest.display_legacy().to_string();
+//! assert!(legacy.starts_with("sha256:"));
+//! assert_eq!(HashDigest::<Arc<[u8]>>::from_str(&legacy).unwrap(), digest);
 //!
 //! // Compute a digest.
 //! let mut hasher = digest.algorithm().hasher();
@@ -43,8 +43,29 @@
 //! This crate supports the following features:
 //!
 //! - `serde`: Enable serialization and deserialization support using Serde.
-//! - `legacy`: Use legacy formatting and algorithm names for compatibility with older
-//!   parsers.
+//! - `legacy` (deprecated): Make [`Display`](std::fmt::Display) and Serde use the legacy
+//!   format. Because Cargo unifies features, enabling it in one crate changes the output
+//!   of every crate in the build. Use [`HashDigest::display_legacy`] where the legacy
+//!   format is required instead. The feature will be removed in a future release.
+//!
+//! # Hashing Streams
+//!
+//! [`Hasher`] implements [`std::io::Write`], and [`HashingReader`] hashes everything read
+//! through it:
+//!
+//! ```rust
+//! # use std::io::Read;
+//! # use si_crypto_hashes::{HashAlgorithm, HashDigest, HashingReader};
+//! let mut reader = HashingReader::new(&b"Hello, World!"[..], HashAlgorithm::Sha256);
+//! let mut content = Vec::new();
+//! reader.read_to_end(&mut content).unwrap();
+//! let digest: HashDigest = reader.finalize();
+//! assert_eq!(digest, HashAlgorithm::Sha256.hash(b"Hello, World!"));
+//!
+//! let mut hasher = HashAlgorithm::Sha256.hasher();
+//! std::io::copy(&mut &content[..], &mut hasher).unwrap();
+//! assert_eq!(hasher.finalize::<std::sync::Arc<[u8]>>(), digest);
+//! ```
 
 use std::fmt::Write;
 use std::str::FromStr;
@@ -178,13 +199,24 @@ impl HashAlgorithm {
     }
 }
 
+impl HashAlgorithm {
+    /// Name of the algorithm in the legacy format.
+    #[must_use]
+    pub const fn legacy_name(self) -> &'static str {
+        match self {
+            Self::Sha512_256 => "sha512-256",
+            _ => self.name(),
+        }
+    }
+}
+
 impl std::fmt::Display for HashAlgorithm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if f.alternate() {
             f.write_str(self.names().last().expect("algorithm has names"))
         } else {
             match self {
-                HashAlgorithm::Sha512_256 if cfg!(feature = "legacy") => f.write_str("sha512-256"),
+                _ if cfg!(feature = "legacy") => f.write_str(self.legacy_name()),
                 _ => f.write_str(self.name()),
             }
         }
@@ -236,6 +268,59 @@ impl Hasher {
     }
 }
 
+impl std::io::Write for Hasher {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reader that hashes everything read through it.
+#[derive(Debug)]
+pub struct HashingReader<R> {
+    reader: R,
+    hasher: Hasher,
+}
+
+impl<R> HashingReader<R> {
+    /// Hash everything read from `reader` with the given algorithm.
+    pub fn new(reader: R, algorithm: HashAlgorithm) -> Self {
+        Self {
+            reader,
+            hasher: algorithm.hasher(),
+        }
+    }
+
+    /// Digest of the bytes read so far.
+    #[must_use]
+    pub fn finalize<D>(self) -> HashDigest<D>
+    where
+        D: for<'slice> From<&'slice [u8]>,
+    {
+        self.hasher.finalize()
+    }
+
+    /// Underlying reader and digest of the bytes read so far.
+    pub fn into_parts<D>(self) -> (R, HashDigest<D>)
+    where
+        D: for<'slice> From<&'slice [u8]>,
+    {
+        (self.reader, self.hasher.finalize())
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buf)?;
+        self.hasher.update(&buf[..read]);
+        Ok(read)
+    }
+}
+
 /// Hash digest.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HashDigest<D = Arc<[u8]>> {
@@ -259,11 +344,15 @@ where
         if raw.as_ref().len() != algorithm.hash_size() {
             return Err(InvalidDigestError("invalid digest size"));
         }
-        Ok(Self::new_unchecked(algorithm, raw))
+        Ok(Self { algorithm, raw })
     }
 
     /// Create [`HashDigest`] from the provided algorithm and raw digest without checking
     /// the digest's length.
+    #[deprecated(
+        since = "0.1.3",
+        note = "a digest of the wrong length is invalid; use `HashDigest::new`"
+    )]
     pub const fn new_unchecked(algorithm: HashAlgorithm, raw: D) -> Self {
         Self { algorithm, raw }
     }
@@ -281,6 +370,13 @@ where
     /// Convert the raw digest to a hex string.
     pub fn raw_hex_string(&self) -> String {
         hex::encode(&self.raw)
+    }
+
+    /// Display the digest in the legacy format, such as `sha512-256:<hex>`.
+    ///
+    /// Use this where older parsers must read the digest.
+    pub fn display_legacy(&self) -> impl std::fmt::Display + '_ {
+        LegacyDisplay(self)
     }
 
     /// Convert the digest back to its raw representation.
@@ -302,6 +398,20 @@ where
         }
         f.write_str(&self.raw_hex_string())?;
         Ok(())
+    }
+}
+
+/// Displays a digest in the legacy format.
+struct LegacyDisplay<'digest, D>(&'digest HashDigest<D>);
+
+impl<D: AsRef<[u8]>> std::fmt::Display for LegacyDisplay<'_, D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}",
+            self.0.algorithm.legacy_name(),
+            self.0.raw_hex_string()
+        )
     }
 }
 
@@ -350,5 +460,106 @@ impl std::error::Error for InvalidDigestError {}
 impl From<InvalidAlgorithmError> for InvalidDigestError {
     fn from(_: InvalidAlgorithmError) -> Self {
         InvalidDigestError("invalid hash algorithm")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::str::FromStr;
+
+    use super::{HashAlgorithm, HashDigest, HashingReader};
+
+    /// Verifies the digests of `abc` against the FIPS 180-4 test vectors.
+    #[test]
+    fn digests_match_known_answers() {
+        for (algorithm, expected) in [
+            (
+                HashAlgorithm::Sha256,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                HashAlgorithm::Sha512_256,
+                "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23",
+            ),
+            (
+                HashAlgorithm::Sha512,
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+                 2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            ),
+        ] {
+            let digest: HashDigest = algorithm.hash(b"abc");
+            assert_eq!(digest.raw_hex_string(), expected, "{algorithm}");
+        }
+    }
+
+    /// Verifies that both formats parse and that each format names the algorithm as
+    /// documented.
+    #[test]
+    fn digests_round_trip_through_both_formats() {
+        for algorithm in [
+            HashAlgorithm::Sha256,
+            HashAlgorithm::Sha512_256,
+            HashAlgorithm::Sha512,
+        ] {
+            let digest: HashDigest = algorithm.hash(b"abc");
+            let legacy = digest.display_legacy().to_string();
+            assert_eq!(
+                HashDigest::from_str(&legacy).expect("legacy format parses"),
+                digest
+            );
+            assert_eq!(
+                HashDigest::from_str(&digest.to_string()).expect("current format parses"),
+                digest
+            );
+        }
+        let digest: HashDigest = HashAlgorithm::Sha512_256.hash(b"abc");
+        assert!(
+            digest
+                .display_legacy()
+                .to_string()
+                .starts_with("sha512-256:")
+        );
+        if !cfg!(feature = "legacy") {
+            assert!(digest.to_string().starts_with("sha512_256_"));
+        }
+    }
+
+    /// Verifies that malformed digests are rejected.
+    #[test]
+    fn invalid_digests_are_rejected() {
+        for invalid in ["sha256", "md5_00", "sha256_zz", "sha256_00"] {
+            assert!(
+                HashDigest::<Vec<u8>>::from_str(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(HashDigest::new(HashAlgorithm::Sha256, vec![0; 31]).is_err());
+    }
+
+    /// Verifies that writing to a hasher and reading through a hashing reader produce the
+    /// digest of the content.
+    #[test]
+    fn stream_hashing_matches_one_shot_hashing() {
+        let content = b"Hello, World!".repeat(1000);
+        let expected: HashDigest = HashAlgorithm::Sha512.hash(&content);
+        let mut hasher = HashAlgorithm::Sha512.hasher();
+        for chunk in content.chunks(7) {
+            hasher.write_all(chunk).expect("hashers never fail");
+        }
+        assert_eq!(hasher.finalize::<std::sync::Arc<[u8]>>(), expected);
+        let mut reader = HashingReader::new(&content[..], HashAlgorithm::Sha512);
+        std::io::copy(&mut reader, &mut std::io::sink()).expect("slices never fail");
+        let (rest, digest) = reader.into_parts::<std::sync::Arc<[u8]>>();
+        assert_eq!(rest, b"");
+        assert_eq!(digest, expected);
+        let mut partial = HashingReader::new(&content[..], HashAlgorithm::Sha512);
+        partial
+            .read_exact(&mut [0; 13])
+            .expect("content is long enough");
+        assert_eq!(
+            partial.finalize::<std::sync::Arc<[u8]>>(),
+            HashAlgorithm::Sha512.hash(b"Hello, World!")
+        );
     }
 }

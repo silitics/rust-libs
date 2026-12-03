@@ -22,6 +22,8 @@
               git
               mise
               cargo-deny
+              cargo-semver-checks
+              curl
               taplo
               shellcheck
               clang

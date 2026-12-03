@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "nightly-2026-11-09", components = "rustfmt,clippy" }
+rust = { version = "nightly-2026-12-02", components = "rustfmt,clippy" }
 
 [tasks."doc"]
 shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
@@ -10,15 +10,28 @@ RUSTDOCFLAGS="--cfg docsrs" cargo doc --document-private-items --all-features
 
 [tasks."test"]
 shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
-description = "Run all feature tests."
+description = "Run the tests with all features and without default features."
 run = '''
 cargo test --all-features
+cargo test --no-default-features
+# Tests of rendered backtraces only run with backtraces enabled.
+RUST_BACKTRACE=1 cargo test -p reportify --all-features
 '''
 
 [tasks."check"]
 shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
 description = "Check formatting, lints, and dependencies."
 run = "bash \"{{config_root}}/scripts/check.sh\""
+
+[tasks."check:msrv"]
+shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
+description = "Check crates that declare a minimum Rust version with that version."
+run = "bash \"{{config_root}}/scripts/check-msrv.sh\""
+
+[tasks."check:semver"]
+shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"
+description = "Check published crates for changes that their versions do not allow."
+run = "bash \"{{config_root}}/scripts/check-semver.sh\""
 
 [tasks."fmt"]
 shell = "nix develop \"{{config_root}}\" --command bash -euo pipefail -c"

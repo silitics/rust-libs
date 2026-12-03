@@ -1,6 +1,25 @@
 //! CLI arguments for [`clap`] (version 4).
+//!
+//! Flatten [`LoggingArgs`] into an application's arguments and apply them to the
+//! [`Initializer`](crate::Initializer):
+//!
+//! ```rust
+//! use clap::Parser;
+//! use si_observability::clap4::LoggingArgs;
+//!
+//! #[derive(Debug, Parser)]
+//! pub struct AppArgs {
+//!     #[clap(flatten)]
+//!     logging: LoggingArgs,
+//! }
+//!
+//! let args = AppArgs::parse();
+//!
+//! si_observability::Initializer::new("APP").apply(&args.logging).init();
+//! ```
+//!
+//! Adding arguments with the prefix `--log-` is a non-breaking change.
 
-use clap4 as clap;
 use tracing::level_filters::LevelFilter;
 
 use crate::sealed::ConfigurationSealed;

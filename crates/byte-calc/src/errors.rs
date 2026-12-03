@@ -15,7 +15,9 @@ impl core::error::Error for ByteUnitParseError {}
 /// Unable to parse number of bytes.
 #[derive(Debug)]
 pub enum NumBytesParseError {
+    /// The string is not a number of bytes, optionally followed by a unit.
     Format,
+    /// The number of bytes does not fit into a `u64`.
     Overflow,
 }
 

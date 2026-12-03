@@ -1143,23 +1143,26 @@ fn control_characters_are_escaped_when_rendering() {
     assert!(text.contains("\\u{1b}"), "{text}");
 }
 
+/// Verifies that a long chain of causes renders, exports, and drops without recursing.
 #[test]
 fn long_cause_chains_render_export_and_drop_without_overflowing() {
-    let mut report = Report::<TestError>::whatever("root");
-    for _ in 0..100_000 {
-        report = report.escalate(TestError(()));
-    }
-    let text = format!("{report:#}");
-    assert!(text.contains("further reports omitted"));
-    let mut exported = report.export();
-    let mut depth = 0;
-    while let Some(cause) = exported.cause {
-        exported = *cause;
-        depth += 1;
-    }
-    assert_eq!(depth, 256);
-    assert!(exported.nested_omitted);
-    drop(report);
+    on_small_stack(|| {
+        let mut report = Report::<TestError>::whatever("root");
+        for _ in 0..DEEP {
+            report = report.escalate(TestError(()));
+        }
+        let text = format!("{report:#}");
+        assert!(text.contains("further reports omitted"));
+        let mut exported = report.export();
+        let mut depth = 0;
+        while let Some(cause) = exported.cause {
+            exported = *cause;
+            depth += 1;
+        }
+        assert_eq!(depth, 256);
+        assert!(exported.nested_omitted);
+        drop(report);
+    });
 }
 
 #[test]
@@ -1191,20 +1194,24 @@ fn escalated_reports_capture_a_backtrace_on_another_thread() {
     assert_eq!(returned.context().has_backtrace(), had_backtrace);
 }
 
+/// Verifies that a deep chain of erased reports wrapping each other displays, renders,
+/// exports, finds sources, and drops without recursing.
 #[test]
 fn deep_wrapper_chains_display_render_export_and_drop_without_overflowing() {
-    let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
-    for _ in 0..100_000 {
-        erased = ErasedReport::new(erased);
-    }
-    let report = Report::new(erased);
-    let _ = report.to_string();
-    let text = format!("{report:#}");
-    assert!(text.contains("further reports omitted"), "{text}");
-    let _ = report.export();
-    let erased = ErasedReport::from(report);
-    assert!(std::error::Error::source(&erased).is_none());
-    drop(erased);
+    on_small_stack(|| {
+        let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
+        for _ in 0..DEEP {
+            erased = ErasedReport::new(erased);
+        }
+        let report = Report::new(erased);
+        let _ = report.to_string();
+        let text = format!("{report:#}");
+        assert!(text.contains("further reports omitted"), "{text}");
+        let _ = report.export();
+        let erased = ErasedReport::from(report);
+        assert!(std::error::Error::source(&erased).is_none());
+        drop(erased);
+    });
 }
 
 #[test]
@@ -1218,28 +1225,35 @@ fn sources_are_found_through_wrappers() {
     assert_eq!(source.to_string(), "connection reset");
 }
 
+/// Verifies that a deep chain of erased reports inside I/O errors displays, renders,
+/// exports, finds sources, and drops without recursing.
 #[test]
 fn deep_io_wrapper_chains_display_source_and_drop_without_overflowing() {
-    let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
-    for _ in 0..100_000 {
-        erased = ErasedReport::new(std::io::Error::other(erased));
-    }
-    let _ = erased.to_string();
-    let _ = format!("{erased:#}");
-    let _ = erased.export_with(ExportOptions::default());
-    assert!(std::error::Error::source(&erased).is_none());
-    drop(erased);
+    on_small_stack(|| {
+        let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
+        for _ in 0..DEEP {
+            erased = ErasedReport::new(std::io::Error::other(erased));
+        }
+        let _ = erased.to_string();
+        let _ = format!("{erased:#}");
+        let _ = erased.export_with(ExportOptions::default());
+        assert!(std::error::Error::source(&erased).is_none());
+        drop(erased);
+    });
 }
 
+/// Verifies that a deep chain of factors renders and drops without recursing.
 #[test]
 fn deep_factor_chains_drop_without_overflowing() {
-    let mut report = Report::<TestError>::whatever("root");
-    for _ in 0..100_000 {
-        report = Report::<TestError>::whatever("level").with_factor(report);
-    }
-    let text = format!("{report:#}");
-    assert!(text.contains("further reports omitted"), "{text}");
-    drop(report);
+    on_small_stack(|| {
+        let mut report = Report::<TestError>::whatever("root");
+        for _ in 0..DEEP {
+            report = Report::<TestError>::whatever("level").with_factor(report);
+        }
+        let text = format!("{report:#}");
+        assert!(text.contains("further reports omitted"), "{text}");
+        drop(report);
+    });
 }
 
 #[test]
@@ -1264,4 +1278,19 @@ fn wrappers_with_codes_are_rendered() {
     let inner = ErasedReport::from(Report::<TestError>::whatever("inner"));
     let report = Report::new(inner).code("E_OUTER");
     assert!(format!("{report:#}").contains("[E_OUTER]"));
+}
+
+/// Nesting depth of the deep tests, which overflows [`on_small_stack`]'s stack if any
+/// traversal or drop recurses once per level.
+const DEEP: usize = 20_000;
+
+/// Run `test` on a thread with a stack of 1 MiB, so that recursion over [`DEEP`] levels
+/// overflows it. Rendering and export recurse over at most 256 levels, which fits.
+fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(test)
+        .expect("the test thread can be spawned")
+        .join()
+        .expect("the test does not panic");
 }

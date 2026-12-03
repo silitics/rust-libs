@@ -51,6 +51,38 @@ fn traces_and_logs_are_exported() {
     assert_eq!(exported("logs"), cfg!(feature = "otlp-logs"), "{paths:?}");
 }
 
+/// Environment variable that makes the test run as the strictly initializing child
+/// process.
+const STRICT_CHILD: &str = "SI_OBSERVABILITY_OTLP_STRICT_CHILD";
+
+/// Verifies that strict initialization fails if a requested exporter cannot be created.
+#[test]
+fn strict_initialization_fails_without_exporters() {
+    if std::env::var_os(STRICT_CHILD).is_some() {
+        let error = Initializer::new(PREFIX)
+            .strict_otlp()
+            .try_init()
+            .expect_err("the endpoint is invalid");
+        assert!(
+            error.to_string().starts_with("unable to create OTLP"),
+            "{error}"
+        );
+        // The failed attempt sets no subscriber, so initializing without OTLP succeeds.
+        let _guard = Initializer::new("SI_OBSERVABILITY_OTLP_RECOVERY")
+            .try_init()
+            .expect("no global subscriber is set yet");
+        return;
+    }
+    let status = Command::new(std::env::current_exe().expect("the test binary exists"))
+        .args(["--exact", "strict_initialization_fails_without_exporters"])
+        .env(STRICT_CHILD, "1")
+        .env(format!("{PREFIX}_LOG_OTLP"), "info")
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", "not a valid endpoint")
+        .status()
+        .expect("the child process starts");
+    assert!(status.success(), "the child process failed");
+}
+
 /// Emit a span and an event, and flush them by finalizing.
 fn export() {
     let guard = Initializer::new(PREFIX)

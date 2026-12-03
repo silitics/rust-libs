@@ -14,7 +14,7 @@ fn main() {
 
 The `otlp` feature exports traces and logs via OTLP, enabled by `APP_LOG_OTLP` and
 configured through the standard OpenTelemetry environment variables. The `clap4` feature
-adds logging arguments for `clap`, and the `span-traces` feature records span traces for
+adds logging arguments for `clap`, and the `spantrace` feature records span traces for
 `reportify`. The [documentation](https://docs.rs/si-observability) describes all
 settings.
 

@@ -1,6 +1,6 @@
 [package]
 name = "si-observability"
-version = "0.1.5"
+version = "0.2.0"
 description = "Set up logging, tracing, and OTLP export for applications built on tracing."
 edition = "2024"
 rust-version = "1.88"
@@ -24,7 +24,7 @@ clap = { workspace = true, optional = true, features = ["derive"] }
 # OTLP-related dependencies. HTTPS export trusts the operating system's trust store.
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-appender-tracing = { workspace = true, optional = true }
-opentelemetry-otlp = { workspace = true, optional = true, features = ["http-proto", "logs", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry-otlp = { workspace = true, optional = true, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry_sdk = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 
@@ -32,19 +32,19 @@ tracing-opentelemetry = { workspace = true, optional = true }
 log.workspace = true
 
 [features]
-full = ["clap4", "otlp", "span-traces"]
+full = ["clap4", "otlp", "spantrace"]
 
 clap4 = ["dep:clap"]
 
 # Record the active spans for `tracing-error` span traces.
-span-traces = ["dep:tracing-error"]
+spantrace = ["dep:tracing-error"]
 
 # Export logs and traces via OTLP.
 otlp = ["otlp-traces", "otlp-logs"]
 # Export logs via OTLP.
-otlp-logs = ["__otlp", "dep:opentelemetry-appender-tracing"]
+otlp-logs = ["__otlp", "dep:opentelemetry-appender-tracing", "opentelemetry-otlp/logs"]
 # Export traces via OTLP.
-otlp-traces = ["__otlp", "dep:tracing-opentelemetry"]
+otlp-traces = ["__otlp", "dep:tracing-opentelemetry", "opentelemetry-otlp/trace"]
 # Basic OTLP support.
 __otlp = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk"]
 

@@ -1,6 +1,5 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-//! This crate provides a reusable basis for developing applications with strong, built-in
-//! observability.
+//! Set up logging, tracing, and OTLP export for applications built on [`tracing`].
 //!
 //! **Note: This crate is intended for internal use within applications developed by
 //! [Silitics]. It is open-source and you are free to use it for whatever purpose you see
@@ -8,14 +7,11 @@
 //!
 //! [Silitics]: https://silitics.com
 //!
-//! At Silitics, we consider observability a fundamental aspect of building reliable and
-//! maintainable systems. This crate builds upon the well-established [`tracing`]
-//! ecosystem, which we rely on for instrumentation and structured logging. On top of
-//! [`tracing`], this crate provides a reusable basis for configuration and logging
-//! initialization—reducing boilerplate, promoting best practices, and supporting useful
-//! log output for users at the console and the integration with observability platforms.
-//! Most functionality provided by this crate is gated by feature flags and can be
-//! configured via environment variables at runtime.
+//! Applications instrument their code with [`tracing`]. This crate sets up the global
+//! subscriber that turns this instrumentation into log output for users at the console
+//! and, optionally, into traces and logs for observability platforms. Environment
+//! variables configure it at runtime, and feature flags select the integrations that an
+//! application compiles in.
 //!
 //! The [`Initializer`] is the primary interface for setting everything up. Here is a
 //! minimal example:
@@ -31,9 +27,9 @@
 //! Additional configurations can be [applied][Initializer::apply] to the [`Initializer`]
 //! via the sealed [`Configuration`] trait.
 //!
-//! Upon initialization, the [`Initializer`] returns a [`FinalizeGuard`] which must be
-//! kept around for the lifetime of the application. When dropped, this guard will cleanup
-//! resources and flush internal buffers, e.g., containing logs.
+//! Upon initialization, the [`Initializer`] returns a [`FinalizeGuard`], which the
+//! application keeps until it exits. Dropping the guard flushes the traces and logs that
+//! wait for export via OTLP.
 //!
 //!
 //! ## Logging to Stderr
@@ -47,6 +43,10 @@
 //!
 //! Logging to stderr produces colorful output using ANSI codes in accordance with the
 //! [`clicolors` specification][clicolors].
+//!
+//! Applications that draw to the terminal themselves, e.g., progress bars, can pass a
+//! writer that coordinates with their drawing to
+//! [`Initializer::with_stderr_writer`].
 //!
 //! [clicolors]: https://bixense.com/clicolors/
 //!
@@ -68,16 +68,17 @@
 //!
 //! ## OpenTelemetry
 //!
-//! When the `otlp` feature is enabled, this crate supports exporting traces via [OTLP] to
+//! When the `otlp` feature is enabled, this crate exports traces and logs via [OTLP] to
 //! monitoring and observability tools. While primarily intended for monitoring cloud
 //! applications, this can also be useful for local debugging.
 //!
 //! [OTLP]: https://opentelemetry.io/docs/specs/otel/protocol/
 //!
 //! At runtime, OTLP export is enabled and configured via the `APP_LOG_OTLP` environment
-//! variable using [`EnvFilter`] directives. Additional environment variables, e.g., for
-//! the configuration of OTLP endpoints and headers, follow the [OpenTelemetry standard].
-//! At the moment, trace export is limited to the `http/protobuf` protocol. HTTPS
+//! variable using [`EnvFilter`] directives. `APP_LOG_OTLP_TRACES` and `APP_LOG_OTLP_LOGS`
+//! take precedence for traces and logs, respectively. Additional environment variables,
+//! e.g., for the configuration of OTLP endpoints and headers, follow the [OpenTelemetry
+//! standard]. At the moment, export is limited to the `http/protobuf` protocol. HTTPS
 //! endpoints are verified against the operating system's trust store.
 //!
 //! You can use the variable `OTEL_RESOURCE_ATTRIBUTES` to set OpenTelemetry resource
@@ -106,24 +107,36 @@
 //! This crate has the following feature flags:
 //!
 //! - `clap4`: Support for [`clap`][clap] (version 4) CLI arguments.
-//! - `otlp`: Support for exporting traces via [OTLP].
+//! - `otlp`: Export traces and logs via [OTLP]. `otlp-traces` and `otlp-logs` enable
+//!   either alone.
+//! - `span-traces`: Record the active spans for `tracing-error` span traces, such as
+//!   those that `reportify` captures.
+//! - `full`: All of the above.
 
 use core::fmt;
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Subscriber};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, format};
+use tracing::{Event, Metadata, Subscriber};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter, format};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 mod sealed;
 
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
+
 #[cfg(feature = "clap4")]
 pub mod clap4;
 
-#[cfg(feature = "otlp")]
+#[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
 mod otlp;
 
 /// Observability initializer.
@@ -136,16 +149,38 @@ pub struct Initializer {
     stderr_default_level: LevelFilter,
     /// Format used for logging to stderr.
     stderr_logging_format: Option<StderrLogFormat>,
+    /// Writer used for logging to stderr.
+    stderr_writer: StderrWriter,
 }
 
 impl Initializer {
     /// Create a new [`Initializer`] with the given environment variable prefix.
-    pub fn new(env_var_prefix: &str) -> Self {
+    pub fn new(env_var_prefix: impl Into<String>) -> Self {
         Self {
-            env_var_prefix: env_var_prefix.to_owned(),
+            env_var_prefix: env_var_prefix.into(),
             stderr_default_level: LevelFilter::INFO,
             stderr_logging_format: None,
+            stderr_writer: StderrWriter::new(io::stderr),
         }
+    }
+
+    /// Log to stderr through the given writer instead of writing to stderr directly.
+    ///
+    /// Colors still depend on whether stderr is a terminal.
+    pub fn with_stderr_writer<W>(mut self, writer: W) -> Self
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
+        self.stderr_writer = StderrWriter::new(writer);
+        self
+    }
+
+    /// Set the level of events logged to stderr unless `APP_LOG` says otherwise.
+    ///
+    /// Defaults to [`LevelFilter::INFO`].
+    pub fn with_stderr_default_level(mut self, level: LevelFilter) -> Self {
+        self.stderr_default_level = level;
+        self
     }
 
     /// Apply a configuration to the [`Initializer`].
@@ -155,7 +190,25 @@ impl Initializer {
     }
 
     /// Initialize observability functionality.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a global `tracing` subscriber has already been set. Use
+    /// [`Initializer::try_init`] to handle that case.
     pub fn init(self) -> FinalizeGuard {
+        self.try_init()
+            .expect("unable to set the global tracing subscriber")
+    }
+
+    /// Initialize observability functionality.
+    ///
+    /// Also forwards records of the `log` crate to `tracing`, unless the application has
+    /// already set a `log` logger, which does not make initialization fail.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a global `tracing` subscriber has already been set.
+    pub fn try_init(self) -> Result<FinalizeGuard, InitError> {
         let stderr_filter = EnvFilter::builder()
             .with_default_directive(self.stderr_default_level.into())
             .with_env_var(format!("{}_LOG", self.env_var_prefix))
@@ -185,24 +238,86 @@ impl Initializer {
             ),
         };
         let stderr_layer = tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
+            .with_writer(self.stderr_writer.clone())
             .event_format(stderr_formatter)
             .with_filter(stderr_filter);
 
         let registry = tracing_subscriber::registry().with(stderr_layer);
 
-        #[cfg(feature = "otlp")]
+        #[cfg(feature = "span-traces")]
+        let registry = registry.with(tracing_error::ErrorLayer::default());
+
+        #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
         let (registry, otlp_guard) = {
             let (otlp_layer, otlp_guard) = otlp::setup_otlp_layer(&self);
             (registry.with(otlp_layer), otlp_guard)
         };
 
-        registry.init();
-
-        FinalizeGuard {
-            #[cfg(feature = "otlp")]
-            _otlp_guard: otlp_guard,
+        tracing::subscriber::set_global_default(registry).map_err(InitError)?;
+        // Forward records of the `log` crate, unless the application already set another
+        // logger, which does not make initialization fail, as the subscriber is set.
+        let max_level = tracing_log::AsLog::as_log(&LevelFilter::current());
+        if let Err(error) = tracing_log::LogTracer::builder()
+            .with_max_level(max_level)
+            .init()
+        {
+            tracing::debug!(%error, "unable to forward `log` records to `tracing`");
         }
+
+        Ok(FinalizeGuard {
+            #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
+            _otlp_guard: otlp_guard,
+        })
+    }
+}
+
+/// Error initializing observability functionality.
+#[derive(Debug)]
+pub struct InitError(tracing::subscriber::SetGlobalDefaultError);
+
+impl fmt::Display for InitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for InitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Writer for log messages to stderr, shared by clones of an [`Initializer`].
+///
+/// A panic while writing can at worst garble log output, so the writer is unwind safe,
+/// which keeps [`Initializer`] unwind safe as well.
+#[derive(Clone)]
+struct StderrWriter(Arc<AssertUnwindSafe<BoxMakeWriter>>);
+
+impl StderrWriter {
+    fn new<W>(writer: W) -> Self
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
+        Self(Arc::new(AssertUnwindSafe(BoxMakeWriter::new(writer))))
+    }
+}
+
+impl fmt::Debug for StderrWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("StderrWriter").finish_non_exhaustive()
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for StderrWriter {
+    type Writer = Box<dyn io::Write + 'writer>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+
+    fn make_writer_for(&'writer self, meta: &Metadata<'_>) -> Self::Writer {
+        self.0.make_writer_for(meta)
     }
 }
 
@@ -254,16 +369,20 @@ where
     }
 }
 
-/// Finalization guard.
+/// Finalization guard, returned by [`Initializer::init`].
+///
+/// Dropping the guard flushes the traces and logs that wait for export via OTLP. The
+/// subscriber stays installed, as it is global, so the exporters keep running until the
+/// process exits.
 #[derive(Debug)]
 #[must_use]
 pub struct FinalizeGuard {
-    #[cfg(feature = "otlp")]
+    #[cfg(any(feature = "otlp-traces", feature = "otlp-logs"))]
     _otlp_guard: otlp::FinalizeGuard,
 }
 
 impl FinalizeGuard {
-    /// Finalize everything by dropping the guard.
+    /// Flush the traces and logs that wait for export via OTLP, like dropping the guard.
     pub fn finalize(self) {
         drop(self);
     }

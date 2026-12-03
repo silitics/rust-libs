@@ -1,4 +1,4 @@
-//! Export traces and metrics via OTLP.
+//! Export traces and logs via OTLP.
 
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::Resource;
@@ -11,7 +11,7 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::Initializer;
 
-/// Setup the [`Layer`] for exporting traces via OTLP.
+/// Set up the [`Layer`] for exporting traces and logs via OTLP.
 pub(crate) fn setup_otlp_layer<S>(initializer: &Initializer) -> (impl Layer<S>, FinalizeGuard)
 where
     S: Subscriber + for<'span> LookupSpan<'span>,
@@ -126,7 +126,7 @@ where
 
 /// OTLP finalization guard.
 ///
-/// This guard force flushes any outstanding traces.
+/// This guard flushes outstanding traces and logs.
 #[derive(Debug, Default)]
 pub(crate) struct FinalizeGuard {
     #[cfg(feature = "otlp-traces")]

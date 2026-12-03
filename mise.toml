@@ -16,6 +16,9 @@ cargo test --all-features
 cargo test --no-default-features
 # Tests of rendered backtraces only run with backtraces enabled.
 RUST_BACKTRACE=1 cargo test -p reportify --all-features
+# OTLP export works with traces or logs alone.
+cargo test -p si-observability --features otlp-traces --test otlp
+cargo test -p si-observability --features otlp-logs --test otlp
 # Users build the crates with stable Rust, not the pinned nightly.
 rustup toolchain install stable --profile minimal --no-self-update
 cargo +stable test --all-features

@@ -170,11 +170,11 @@ pub trait ResultExt<T, Err: Error> {
     ///
     /// Panics, showing `invariant` and the full rendered report, if `self` was `Err`.
     /// Escalates the original report first, so the panic shows this call's own location
-    /// (where the assumption was made) with the original report nested underneath as its
-    /// cause (where the failure actually happened). Both are usually needed to debug a
-    /// violated invariant. Like [`Report::escalate`](crate::Report::escalate), this only
-    /// captures a backtrace if the original report's chain has none from this thread. If
-    /// left uncaught, this prints just that
+    /// (where the assumption was made) with the original report nested underneath as
+    /// its cause (where the failure actually happened). Both are usually needed to
+    /// debug a violated invariant. Like [`Report::escalate`](crate::Report::escalate),
+    /// this only captures a backtrace if the original report's chain has none or its
+    /// nearest one is from another thread. If left uncaught, this prints just that
     /// rendered text to stderr, not the default panic hook's own "thread panicked at"
     /// banner and (with `RUST_BACKTRACE` set) its separate, unfiltered backtrace, which
     /// would otherwise show up redundantly right next to the ones already inside the

@@ -169,6 +169,10 @@ fn io_error_as_erased(error: &std::io::Error) -> Option<&ErasedReport> {
     error.get_ref()?.downcast_ref::<ErasedReport>()
 }
 
+fn io_error_as_erased_mut(error: &mut std::io::Error) -> Option<&mut ErasedReport> {
+    error.get_mut()?.downcast_mut::<ErasedReport>()
+}
+
 impl<E: Error> AnyReport for Inner<E> {
     fn error_type_name(&self) -> &'static str {
         self.error.type_name()
@@ -205,7 +209,15 @@ impl<E: Error> AnyReport for Inner<E> {
     fn take_nested(&mut self, out: &mut Vec<ErasedReport>) {
         out.extend(self.context.cause.take());
         out.append(&mut self.context.factors);
-        if let Some(erased) = (&mut self.error as &mut dyn Any).downcast_mut::<ErasedReport>() {
+        let error = &mut self.error as &mut dyn Any;
+        let erased = if error.is::<ErasedReport>() {
+            error.downcast_mut::<ErasedReport>()
+        } else {
+            error
+                .downcast_mut::<std::io::Error>()
+                .and_then(io_error_as_erased_mut)
+        };
+        if let Some(erased) = erased {
             out.push(erased.detach());
         }
     }
@@ -356,17 +368,27 @@ impl Debug for ErasedReport {
 /// error it wraps, not that error.
 impl StdError for ErasedReport {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        if let Some(cause) = self.context().cause() {
-            return Some(cause);
+        // The source of an erased report wrapping another one, directly or inside an
+        // I/O error, is the source of the wrapped report. Such wrappers are followed
+        // iteratively, so a long chain of them cannot overflow the stack.
+        let mut node = self.node();
+        for _ in 0..MAX_NESTING {
+            if let Some(cause) = node.context().cause() {
+                return Some(cause);
+            }
+            // A message annotation as the headline hides the error's own message, so
+            // expose the error itself, which continues the chain with its own sources.
+            let hidden = crate::annotation::headline(node.context().annotations()).is_some()
+                && node.error_message().is_some();
+            if hidden && let Some(error) = node.error_as_std() {
+                return Some(error);
+            }
+            match node.error_as_erased() {
+                Some(erased) => node = erased.node(),
+                None => return node.error_source(),
+            }
         }
-        // A message annotation as the headline hides the error's own message, so expose
-        // the error itself, which continues the chain with its own sources.
-        let hidden = crate::annotation::headline(self.context().annotations()).is_some()
-            && self.inner.error_message().is_some();
-        match self.inner.error_as_std() {
-            Some(error) if hidden => Some(error),
-            _ => self.inner.error_source(),
-        }
+        None
     }
 }
 

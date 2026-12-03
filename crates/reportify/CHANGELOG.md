@@ -48,8 +48,8 @@
 ### Fixes
 
 - Reports resolve backtrace symbols only when they are rendered or exported, and an
-  escalated report captures a backtrace only if its chain of causes has none from the
-  same thread.
+  escalated report captures a backtrace only if its chain of causes has none or the
+  nearest one is from another thread.
 - Rendering escapes control characters and bidirectional formatting characters in all
   text it writes, so text from errors can neither control the terminal nor disguise the
   report.

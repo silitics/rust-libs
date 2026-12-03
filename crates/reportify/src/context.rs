@@ -53,8 +53,8 @@ impl Context {
     ///
     /// A report is usually escalated a few frames above where its chain of causes
     /// captured a backtrace, which then already covers the escalation. So a backtrace is
-    /// only captured if no report in the chain has one or if it was captured on another
-    /// thread, e.g., for an error returned from a spawned thread.
+    /// only captured if no report in the chain has one or if the nearest one was captured
+    /// on another thread, e.g., for an error returned from a spawned thread.
     #[track_caller]
     pub(crate) fn capture_escalated(cause: &Context) -> Self {
         let covered = cause

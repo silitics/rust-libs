@@ -1173,15 +1173,22 @@ fn escalated_reports_reuse_the_backtrace_of_their_chain_on_the_same_thread() {
 
 #[test]
 fn escalated_reports_capture_a_backtrace_on_another_thread() {
-    let report = std::thread::spawn(|| Report::<TestError>::whatever("root"))
-        .join()
-        .expect("the thread does not panic");
+    let report = Report::<TestError>::whatever("root");
     let had_backtrace = report.context().has_backtrace();
-    let escalated = report.escalate(OtherError(()));
     // Backtraces are opt-in (`RUST_BACKTRACE=1`).
-    assert_eq!(escalated.context().has_backtrace(), had_backtrace);
-    let again = escalated.escalate(TestError(()));
-    assert!(!again.context().has_backtrace());
+    let escalated = std::thread::spawn(move || {
+        let escalated = report.escalate(OtherError(()));
+        assert_eq!(escalated.context().has_backtrace(), had_backtrace);
+        let again = escalated.escalate(TestError(()));
+        assert!(!again.context().has_backtrace());
+        again
+    })
+    .join()
+    .expect("the thread does not panic");
+    // Back on the thread that created the root, the nearest backtrace is from the other
+    // thread.
+    let returned = escalated.escalate(OtherError(()));
+    assert_eq!(returned.context().has_backtrace(), had_backtrace);
 }
 
 #[test]
@@ -1195,7 +1202,22 @@ fn deep_wrapper_chains_display_render_export_and_drop_without_overflowing() {
     let text = format!("{report:#}");
     assert!(text.contains("further reports omitted"), "{text}");
     let _ = report.export();
-    drop(report);
+    let erased = ErasedReport::from(report);
+    assert!(std::error::Error::source(&erased).is_none());
+    drop(erased);
+}
+
+#[test]
+fn deep_io_wrapper_chains_display_source_and_drop_without_overflowing() {
+    let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
+    for _ in 0..100_000 {
+        erased = ErasedReport::new(std::io::Error::other(erased));
+    }
+    let _ = erased.to_string();
+    let _ = format!("{erased:#}");
+    let _ = erased.export_with(ExportOptions::default());
+    assert!(std::error::Error::source(&erased).is_none());
+    drop(erased);
 }
 
 #[test]

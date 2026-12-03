@@ -241,10 +241,9 @@ impl<E: Error> Report<E> {
     /// one.
     ///
     /// The new report captures a backtrace only if no report in the chain of `self` has
-    /// one from the current thread. Escalation usually happens a few frames above where
-    /// that backtrace was captured, so it already covers the escalation, and the new
-    /// report's location records where it happened. A report escalated on another thread
-    /// gets its own backtrace.
+    /// one or if the nearest one was captured on another thread. Escalation usually
+    /// happens a few frames above where that backtrace was captured, so it already covers
+    /// the escalation, and the new report's location records where it happened.
     ///
     /// ```
     /// use reportify::{new_whatever_type, Report, Whatever};

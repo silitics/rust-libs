@@ -19,7 +19,6 @@ clap4 = { package = "clap", version = "4.5.37", optional = true, features = ["de
 opentelemetry = { version = "0.30", optional = true }
 opentelemetry-appender-tracing = { version = "0.30", optional = true, features = ["experimental_use_tracing_span_context"] }
 opentelemetry-otlp = { version = "0.30", features = ["metrics", "reqwest-rustls"], optional = true }
-opentelemetry-semantic-conventions = { version = "0.30", optional = true }
 opentelemetry_sdk = { version = "0.30", features = ["rt-tokio"], optional = true }
 tracing-opentelemetry = { version = "0.31", optional = true }
 
@@ -35,7 +34,7 @@ otlp-logs = ["__otlp", "dep:opentelemetry-appender-tracing"]
 # Export traces via OTLP.
 otlp-traces = ["__otlp", "dep:tracing-opentelemetry"]
 # Basic OTLP support.
-__otlp = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk", "dep:opentelemetry-semantic-conventions"]
+__otlp = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk"]
 
 [[example]]
 name = "basic"

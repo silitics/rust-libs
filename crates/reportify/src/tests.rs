@@ -1208,6 +1208,17 @@ fn deep_wrapper_chains_display_render_export_and_drop_without_overflowing() {
 }
 
 #[test]
+fn sources_are_found_through_wrappers() {
+    let root = Report::new(RequestError(std::io::Error::other("connection reset")));
+    let mut erased = ErasedReport::from(root);
+    for _ in 0..10 {
+        erased = ErasedReport::new(std::io::Error::other(ErasedReport::new(erased)));
+    }
+    let source = std::error::Error::source(&erased).expect("the wrapped report has a source");
+    assert_eq!(source.to_string(), "connection reset");
+}
+
+#[test]
 fn deep_io_wrapper_chains_display_source_and_drop_without_overflowing() {
     let mut erased = ErasedReport::from(Report::<TestError>::whatever("root"));
     for _ in 0..100_000 {

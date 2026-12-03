@@ -53,8 +53,9 @@
 - Rendering escapes control characters and bidirectional overrides and isolates in all
   text it writes, so text from errors can neither control the terminal nor reorder the
   report.
-- Rendering and export follow at most 256 nested reports, and dropping a report drops
-  its chain of causes iteratively, so a long chain cannot overflow the stack.
+- Rendering, export, and `ErasedReport::source` follow at most 256 nested reports, and
+  dropping a report drops its causes, factors, and wrapped reports, including reports
+  inside `std::io::Error`, iteratively, so a long chain cannot overflow the stack.
 - Non-finite floats in fields serialize as `"NaN"`, `"inf"`, and `"-inf"` instead of
   `null`, and deserialize again.
 - Erasing a report no longer allocates.

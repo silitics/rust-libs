@@ -357,6 +357,8 @@ impl Debug for ErasedReport {
 /// Its [`source`](StdError::source) is the report's cause, or else the error itself if a
 /// message annotation hides the error's own message, or else the source of its error.
 /// With a cause, the error's own sources are visible only when rendering the report.
+/// An erased report wrapping another one, directly or inside an [`std::io::Error`], has
+/// the source of the wrapped report; after 256 such wrappers, the source is `None`.
 /// Factors are not sources; they appear when the report is rendered, e.g.,
 /// through [`Debug`].
 ///

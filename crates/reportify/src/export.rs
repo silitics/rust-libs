@@ -168,7 +168,8 @@ pub struct ExportedReport {
     /// Messages of the chain of standard errors below the error, from
     /// [`Error::source_error`](crate::Error::source_error), outermost first.
     ///
-    /// At most 64 sources are exported, as a source chain can be cyclic.
+    /// At most 64 sources are followed along a chain, counting through erased reports
+    /// reached as sources, as a chain can be cyclic.
     pub sources: Vec<String>,
     /// Whether the chain has more sources than [`ExportedReport::sources`] holds.
     pub sources_truncated: bool,
@@ -187,34 +188,54 @@ pub struct ExportedReport {
     /// The report this report was escalated from, if any, recursively exported.
     ///
     /// Without one, this is an erased report found as the error or among its sources,
-    /// e.g., after a round trip through a standard error.
+    /// e.g., after a round trip through a standard error. With one, an erased report
+    /// among the sources appears in [`ExportedReport::sources`] as its headline.
     pub cause: Option<Box<ExportedReport>>,
     /// Independent, contributing factors attached to this report, recursively exported.
     pub factors: Vec<ExportedReport>,
 }
 
 pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedReport {
+    build_at(node, options, 0)
+}
+
+/// Export `node`, reached by following `depth` sources of standard errors.
+///
+/// `depth` counts across erased reports reached as sources, so a cycle through them is
+/// bounded too.
+fn build_at(node: &dyn AnyReport, options: ExportOptions, depth: usize) -> ExportedReport {
     let context = node.context();
     let erased_error = node.error_as_erased();
     let mut sources = Vec::new();
     let mut sources_truncated = false;
     let mut source_report = None;
     if erased_error.is_none() {
+        let mut followed = depth;
         let mut source = node.error_source();
         while let Some(error) = source {
-            // An erased report among the sources continues the chain as a report.
-            if let Some(erased) = crate::erased::as_erased(error) {
-                source_report = Some(erased);
+            followed += 1;
+            if followed > MAX_SOURCES {
+                sources_truncated = true;
                 break;
             }
-            if sources.len() == MAX_SOURCES {
-                sources_truncated = true;
+            // An erased report among the sources continues the chain as a report. With a
+            // cause, the report has no place for it, so export its message as a source.
+            if let Some(erased) = crate::erased::as_erased(error)
+                && context.cause().is_none()
+            {
+                source_report = Some((erased, followed));
                 break;
             }
             sources.push(error.to_string());
             source = error.source();
         }
     }
+    let cause = match (context.cause(), erased_error, source_report) {
+        (Some(cause), _, _) => Some(build_at(cause.node(), options, 0)),
+        (None, Some(erased), _) => Some(build_at(erased.node(), options, depth)),
+        (None, None, Some((erased, followed))) => Some(build_at(erased.node(), options, followed)),
+        (None, None, None) => None,
+    };
     ExportedReport {
         error_type: node.error_type_name().to_owned(),
         error_code: node.error_code().map(str::to_owned),
@@ -267,11 +288,7 @@ pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedRep
         spantrace: None,
         // An erased report as the error or among the sources is the report it came from,
         // so export it as the cause unless the report has one of its own.
-        cause: context
-            .cause()
-            .or(erased_error)
-            .or(source_report)
-            .map(|cause| Box::new(build(cause.node(), options))),
+        cause: cause.map(Box::new),
         factors: context
             .factors()
             .iter()

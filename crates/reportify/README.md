@@ -49,9 +49,10 @@ claim that it alone was necessary or sufficient.
 
 ## Capturing Panics
 
-A panic caught with `catch_unwind` becomes a `Report<Panicked>` with a correct backtrace
-and location. A bare `std::panic::catch_unwind` cannot recover either on its own, since
-by the time it returns, the stack has already unwound. `Panicked` keeps the raw panic
+A panic caught with `catch_unwind` becomes a `Report<Panicked>` with the panic's location
+and, if backtraces are enabled, its backtrace. A bare `std::panic::catch_unwind` cannot
+recover either on its own, since by the time it returns, the stack has already unwound.
+Both are best effort: see `catch_unwind` for the cases where they are not available. `Panicked` keeps the raw panic
 payload, not just an extracted message, so callers can still distinguish a genuine bug
 from a deliberate, non-error use of `resume_unwind`, e.g., as a cancellation signal.
 

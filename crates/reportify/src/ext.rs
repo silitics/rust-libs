@@ -420,9 +420,18 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                 let escalated = report
                     .escalate(InvariantViolation)
                     .message(format!("violated invariant: {}", message.text));
-                let rendered =
+                // The payload goes wherever panic consumers send it, so it has no colors.
+                // The hook prints the colored rendering to the terminal.
+                let plain = crate::panic::decorate_with_pretty_panic_options(
+                    escalated.render(
+                        crate::render::RenderOptions::default()
+                            .verbose()
+                            .color(crate::render::ColorMode::Never),
+                    ),
+                );
+                let colored =
                     crate::panic::decorate_with_pretty_panic_options(format!("{escalated:?}"));
-                crate::panic::panic_rendered(rendered)
+                crate::panic::panic_rendered(plain, colored)
             }
         }
     }

@@ -1012,3 +1012,40 @@ fn cyclic_source_chains_are_truncated() {
     assert_eq!(exported.sources.len(), 64);
     assert!(exported.sources_truncated);
 }
+
+/// An erased report that is, through a standard error, its own source.
+static CYCLIC_REPORT: std::sync::OnceLock<ErasedReport> = std::sync::OnceLock::new();
+
+/// A standard error whose source is [`CYCLIC_REPORT`].
+#[derive(Debug)]
+struct ReportLoop;
+
+impl std::fmt::Display for ReportLoop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("loop")
+    }
+}
+
+impl std::error::Error for ReportLoop {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        CYCLIC_REPORT
+            .get()
+            .map(|report| report as &(dyn std::error::Error + 'static))
+    }
+}
+
+#[test]
+fn source_cycles_through_erased_reports_are_truncated() {
+    let _ = CYCLIC_REPORT.set(ErasedReport::new(ReportLoop));
+    let report = Report::new(ReportLoop);
+    let text = format!("{report:#}");
+    assert!(text.contains("further sources omitted"), "{text}");
+    let mut exported = report.export();
+    let mut depth = 0;
+    while let Some(cause) = exported.cause {
+        exported = *cause;
+        depth += 1;
+    }
+    assert!(exported.sources_truncated);
+    assert!(depth <= 64, "{depth}");
+}

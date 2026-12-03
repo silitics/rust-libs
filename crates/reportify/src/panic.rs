@@ -56,17 +56,19 @@ thread_local! {
     /// `RUST_BACKTRACE` set, a second, raw, unfiltered backtrace right below the one
     /// already inside the rendered text. The payload itself stays a plain `String`, so
     /// other hooks and panic consumers can read the message.
-    static RENDERED_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    ///
+    /// Holds the payload text and the text to print, which may have colors.
+    static RENDERED_PANIC: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// Panic with an already-rendered message, formatted as cleanly as an uncaught panic can
 /// be: printed as-is by the installed hook, with none of the default hook's own
 /// wrapping.
 #[track_caller]
-pub(crate) fn panic_rendered(text: String) -> ! {
+pub(crate) fn panic_rendered(payload: String, printed: String) -> ! {
     ensure_hook_installed();
-    let _ = RENDERED_PANIC.try_with(|cell| *cell.borrow_mut() = Some(text.clone()));
-    std::panic::panic_any(text)
+    let _ = RENDERED_PANIC.try_with(|cell| *cell.borrow_mut() = Some((payload.clone(), printed)));
+    std::panic::panic_any(payload)
 }
 
 /// Marker error type for an ordinary, uncaught panic rendered by
@@ -216,6 +218,10 @@ static PRETTY_PRINT: OnceLock<PrettyPanicOptions> = OnceLock::new();
 
 /// Install the panic-capturing hook, if it isn't already installed.
 ///
+/// The hook writes to stderr directly, ignoring errors, instead of through `eprintln!`,
+/// which panics, and so aborts the process inside a hook, when writing fails. Unlike
+/// `eprintln!`, it is not captured by the test harness.
+///
 /// Chains to whatever hook was previously installed, rather than replacing it. reportify
 /// is meant to be composed as a library dependency, not to assume it owns `main`, so
 /// something else, e.g., a test harness or another diagnostics crate, may have its own
@@ -230,7 +236,8 @@ fn ensure_hook_installed() {
                 .try_with(|cell| cell.borrow_mut().take())
                 .ok()
                 .flatten()
-                .filter(|text| Some(text.as_str()) == payload_text);
+                .filter(|(payload, _)| Some(payload.as_str()) == payload_text)
+                .map(|(_, printed)| printed);
             let message = payload_text.unwrap_or("thread panicked").to_owned();
 
             // Not `.map(|options| ...)`/`.then(|| ...)`: a closure passed to either is a
@@ -441,9 +448,16 @@ where
     F: FnOnce() -> T + UnwindSafe,
 {
     ensure_hook_installed();
-    take_capture();
+    // Set the capture aside, e.g., the capture of a panic unwinding through a destructor
+    // that calls this function, and restore it if `f` does not panic.
+    let previous = take_capture();
     match std::panic::catch_unwind(f) {
-        Ok(value) => Ok(value),
+        Ok(value) => {
+            if let Some(previous) = previous {
+                let _ = LAST_PANIC.try_with(|cell| *cell.borrow_mut() = Some(previous));
+            }
+            Ok(value)
+        }
         Err(payload) => {
             let text = payload_text(&*payload).map(str::to_owned);
             let capture = take_capture().filter(|capture| {

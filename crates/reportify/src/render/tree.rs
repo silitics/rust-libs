@@ -49,7 +49,8 @@ const ASCII: Connectors = Connectors {
 /// report reached through a cause or a factor.
 enum Child<'a> {
     Line(String),
-    Report(&'a dyn AnyReport, ReportKind),
+    /// A nested report, with the number of sources followed to reach it.
+    Report(&'a dyn AnyReport, ReportKind, usize),
     /// A source of a standard error and its position in the source chain.
     Source(&'a (dyn StdError + 'static), usize),
 }
@@ -95,7 +96,7 @@ pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
         wrap_width: resolve_wrap_width(options.wrap),
         trailers: Vec::new(),
     };
-    renderer.render_report(node, 0);
+    renderer.render_report(node, 0, 0);
     if renderer.detail == Detail::Verbose {
         for (index, context) in renderer.trailers.iter().enumerate() {
             trailer::render_trailer(
@@ -111,7 +112,8 @@ pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
 }
 
 impl<'a> Renderer<'a> {
-    fn render_report(&mut self, node: &'a dyn AnyReport, prefix_len: usize) {
+    /// Render `node`, reached by following `depth` sources of standard errors.
+    fn render_report(&mut self, node: &'a dyn AnyReport, prefix_len: usize, depth: usize) {
         // A report that only wraps an erased report adds nothing but a duplicate line, so
         // render the erased report in its place.
         let node = match node.error_as_erased() {
@@ -170,16 +172,19 @@ impl<'a> Renderer<'a> {
         }
 
         if let Some(cause) = context.cause() {
-            children.push(Child::Report(cause.node(), ReportKind::Cause));
+            children.push(Child::Report(cause.node(), ReportKind::Cause, 0));
         }
         // An erased report as the error is the report it came from, e.g., after a round
         // trip through a standard error, so render it in full.
         match erased_error {
-            Some(erased) => children.push(Child::Report(erased.node(), ReportKind::Cause)),
-            None => children.extend(node.error_source().map(|source| source_child(source, 1))),
+            Some(erased) => children.push(Child::Report(erased.node(), ReportKind::Cause, depth)),
+            None => children.extend(
+                node.error_source()
+                    .map(|source| source_child(source, depth + 1)),
+            ),
         }
         for factor in context.factors() {
-            children.push(Child::Report(factor.node(), ReportKind::Factor));
+            children.push(Child::Report(factor.node(), ReportKind::Factor, 0));
         }
 
         self.render_children(children);
@@ -230,9 +235,9 @@ impl<'a> Renderer<'a> {
                     let wrapped = self.wrap(&line, 0);
                     push_multiline(&mut self.out, &self.indent, &wrapped);
                 }
-                Child::Report(report, kind) => {
+                Child::Report(report, kind, depth) => {
                     self.out.push_str(kind.label());
-                    self.render_report(report, kind.label().chars().count());
+                    self.render_report(report, kind.label().chars().count(), depth);
                 }
                 Child::Source(source, depth) => {
                     const LABEL: &str = "source: ";
@@ -369,12 +374,15 @@ fn is_bare(context: &Context) -> bool {
 
 /// The child for a standard error reached as the `depth`-th source: an erased report in
 /// full, or else the error's message with its own sources below it.
+///
+/// `depth` counts across erased reports reached as sources, so a cycle through them is
+/// bounded too.
 fn source_child<'a>(source: &'a (dyn StdError + 'static), depth: usize) -> Child<'a> {
     if depth > crate::erased::MAX_SOURCES {
         return Child::Line("further sources omitted".to_owned());
     }
     match crate::erased::as_erased(source) {
-        Some(erased) => Child::Report(erased.node(), ReportKind::Cause),
+        Some(erased) => Child::Report(erased.node(), ReportKind::Cause, depth),
         None => Child::Source(source, depth),
     }
 }

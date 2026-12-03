@@ -1,18 +1,20 @@
+//! Log to stderr and export via OTLP, configured from command line arguments.
+
 use std::time::Duration;
 
-use clap4::{self as clap, Parser};
+use clap::Parser;
 use tracing::Level;
 
 use si_observability::clap4::LoggingArgs;
 
 #[derive(Debug, Parser)]
-pub struct AppArgs {
+struct AppArgs {
     #[clap(flatten)]
     logging: LoggingArgs,
 }
 
 #[tracing::instrument(level = Level::INFO)]
-pub fn do_stuff(iterations: u64) {
+fn do_stuff(iterations: u64) {
     tracing::info!(iterations, "Doing stuff for {iterations} iterations.");
     for iteration in 0..iterations {
         tracing::debug!(iteration, "Actually getting something done!");
@@ -22,13 +24,13 @@ pub fn do_stuff(iterations: u64) {
 }
 
 #[tracing::instrument(level = Level::DEBUG)]
-pub fn do_stuff_inner() {
+fn do_stuff_inner() {
     tracing::debug!("Doing some internal stuff!");
     std::thread::sleep(Duration::from_millis(50));
     tracing::error!("Oops! Something went wrong.");
 }
 
-pub fn main() {
+fn main() {
     let args = AppArgs::parse();
 
     let _guard = si_observability::Initializer::new("APP")

@@ -1,7 +1,0 @@
-{
-  "folders": [{ "name": "si-rust-libs", "path": "." }],
-  "settings": {
-    "rust-analyzer.rustfmt.extraArgs": ["+nightly"],
-    "rust-analyzer.cargo.features": ["full"]
-  }
-}

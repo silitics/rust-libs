@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 //! This crate provides a reusable basis for developing applications with strong, built-in
 //! observability.
 //!
@@ -60,29 +60,10 @@
 //! In addition, an application may make logging to stderr configurable via standardized
 //! command line arguments. Command line arguments have the advantage that they are
 //! discoverable by users by calling the application with `--help`. To standardize the
-//! respective arguments, this crate provides pre-made integrations with [`clap`][clap].
-//! Here is an example:
-//!
-//! ```rust
-//! # use clap4 as clap;
-//! # use clap::Parser;
-//! use si_observability::clap4::LoggingArgs;
-//!
-//! #[derive(Debug, Parser)]
-//! pub struct AppArgs {
-//!     #[clap(flatten)]
-//!     logging: LoggingArgs,
-//! }
-//!
-//! let args = AppArgs::parse();
-//!
-//! si_observability::Initializer::new("APP").apply(&args.logging).init();
-//! ```
+//! respective arguments, this crate provides pre-made integrations with [`clap`][clap]
+//! in the `clap4` module, behind the `clap4` feature.
 //!
 //! [clap]: https://crates.io/crates/clap
-//!
-//! Note that we consider adding arguments with the prefix `--log-` a **non-breaking**
-//! change.
 //!
 //!
 //! ## OpenTelemetry
@@ -124,7 +105,7 @@
 //!
 //! This crate has the following feature flags:
 //!
-//! - `clap4`: Support for [`clap`][clap4] (version 4) CLI arguments.
+//! - `clap4`: Support for [`clap`][clap] (version 4) CLI arguments.
 //! - `otlp`: Support for exporting traces via [OTLP].
 
 use core::fmt;

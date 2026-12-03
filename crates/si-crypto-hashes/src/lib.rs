@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 //! This crate provides a reusable functionality for working with typical cryptographic
 //! hashes.
 //!
@@ -63,6 +63,7 @@ macro_rules! define_hash_algorithms {
         #[non_exhaustive]
         pub enum HashAlgorithm {
             $(
+                #[doc = concat!("The `", $name, "` algorithm.")]
                 $variant,
             )*
         }

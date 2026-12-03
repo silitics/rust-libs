@@ -12,7 +12,7 @@ keywords = ["version", "semver", "calver", "versioning"]
 categories = ["parser-implementations"]
 
 [dependencies]
-serde = { version = "1.0.228", optional = true, features = ["derive"] }
+serde = { workspace = true, optional = true, features = ["derive"] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -8,9 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-hex = "0.4.3"
-serde = { version = "1.0.219", optional = true }
-sha2 = "0.10.9"
+hex.workspace = true
+serde = { workspace = true, optional = true }
+sha2.workspace = true
 
 [features]
 default = ["serde"]

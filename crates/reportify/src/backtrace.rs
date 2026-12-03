@@ -9,26 +9,29 @@ use std::fmt;
 #[cfg(feature = "backtrace")]
 use std::fmt::Write as _;
 
-use crate::render::ColorMode;
 #[cfg(all(feature = "backtrace", feature = "color"))]
 use crate::render::styled;
+use crate::render::{ColorMode, escape_controls};
 
 /// A captured backtrace. See [`Context::backtrace`](crate::Context::backtrace).
 pub struct Backtrace(Repr);
 
+/// Frames are captured unresolved, which is cheap, and resolved when the backtrace is
+/// first rendered or exported, behind a mutex so that this happens through `&self`.
 #[cfg(feature = "backtrace")]
-type Repr = Option<backtrace::Backtrace>;
+type Repr = Option<std::sync::Mutex<backtrace::Backtrace>>;
 #[cfg(not(feature = "backtrace"))]
 type Repr = std::backtrace::Backtrace;
 
 impl Backtrace {
+    /// Capture a backtrace if backtraces are enabled, without resolving its symbols.
     #[cfg(feature = "backtrace")]
     pub(crate) fn capture() -> Self {
-        Self(if enabled() {
-            Some(backtrace::Backtrace::new())
+        if enabled() {
+            Self::force_capture()
         } else {
-            None
-        })
+            Self(None)
+        }
     }
 
     #[cfg(not(feature = "backtrace"))]
@@ -36,9 +39,36 @@ impl Backtrace {
         Self(std::backtrace::Backtrace::capture())
     }
 
+    /// A backtrace that was not captured.
+    #[cfg(feature = "backtrace")]
+    pub(crate) fn disabled() -> Self {
+        Self(None)
+    }
+
+    /// A backtrace that was not captured.
+    #[cfg(not(feature = "backtrace"))]
+    pub(crate) fn disabled() -> Self {
+        Self(std::backtrace::Backtrace::disabled())
+    }
+
+    /// Capture a backtrace, without resolving its symbols.
     #[cfg(feature = "backtrace")]
     pub(crate) fn force_capture() -> Self {
-        Self(Some(backtrace::Backtrace::new()))
+        Self(Some(std::sync::Mutex::new(
+            backtrace::Backtrace::new_unresolved(),
+        )))
+    }
+
+    /// The captured backtrace with its symbols resolved, if any.
+    #[cfg(feature = "backtrace")]
+    fn resolved(&self) -> Option<std::sync::MutexGuard<'_, backtrace::Backtrace>> {
+        let mut backtrace = self
+            .0
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        backtrace.resolve();
+        Some(backtrace)
     }
 
     #[cfg(not(feature = "backtrace"))]
@@ -65,7 +95,7 @@ impl Backtrace {
     /// unfiltered.
     #[cfg(feature = "backtrace")]
     pub(crate) fn write(&self, out: &mut String, color: ColorMode) -> fmt::Result {
-        render_skipped(out, self.0.as_ref(), color)
+        render_skipped(out, self.resolved().as_deref(), color)
     }
 
     /// Render this backtrace: with the `backtrace` feature, reportify's own frames and
@@ -74,7 +104,7 @@ impl Backtrace {
     #[cfg(not(feature = "backtrace"))]
     pub(crate) fn write(&self, out: &mut String, _color: ColorMode) -> fmt::Result {
         use std::fmt::Write as _;
-        writeln!(out, "{}", self.0)
+        writeln!(out, "{}", escape_controls(&self.0.to_string()))
     }
 
     /// Every captured frame, unfiltered, unlike [`Backtrace::write`]'s frame-skipped
@@ -84,7 +114,7 @@ impl Backtrace {
     pub(crate) fn export_frames(&self) -> Vec<crate::export::ExportedFrame> {
         use crate::export::ExportedFrame;
 
-        let Some(backtrace) = self.0.as_ref() else {
+        let Some(backtrace) = self.resolved() else {
             return Vec::new();
         };
 
@@ -175,8 +205,20 @@ fn render_skipped(
         return writeln!(out, "<no backtrace>");
     };
 
-    let mut segment = Segment::Init;
     let frames = backtrace.frames();
+    // Inlining can remove reportify's frames, so skip frames only if there are some.
+    let has_reportify_frames = frames.iter().any(|frame| {
+        frame.symbols().iter().any(|symbol| {
+            symbol
+                .name()
+                .is_some_and(|name| is_reportify(&name.to_string()))
+        })
+    });
+    let mut segment = if has_reportify_frames {
+        Segment::Init
+    } else {
+        Segment::User
+    };
     'frame: for (frame_idx, frame) in frames.iter().enumerate() {
         let symbols = frame.symbols();
         for symbol in symbols {
@@ -186,13 +228,13 @@ fn render_skipped(
             let name = name.to_string();
             match segment {
                 Segment::Init => {
-                    if name.starts_with("reportify") {
+                    if is_reportify(&name) {
                         segment = Segment::Reportify;
                     }
                     continue 'frame;
                 }
                 Segment::Reportify => {
-                    if name.contains("reportify") || is_panic_machinery(&name) {
+                    if is_reportify(&name) || is_panic_machinery(&name) {
                         continue 'frame;
                     }
                     segment = Segment::User;
@@ -221,13 +263,18 @@ fn render_skipped(
                     write!(out, "     ")?;
                 }
                 if let Some(name) = symbol.name() {
-                    write!(out, " {}", style_symbol(color, &format!("{name:#}")))?;
+                    let name = format!("{name:#}");
+                    write!(out, " {}", style_symbol(color, &escape_controls(&name)))?;
                 }
                 if let Some(addr) = symbol.addr() {
                     write!(out, " {}", style_address(color, &format!("({addr:?})")))?;
                 }
                 if let Some(file) = symbol.filename() {
-                    write!(out, "\n      at {}", file.to_string_lossy())?;
+                    write!(
+                        out,
+                        "\n      at {}",
+                        escape_controls(&file.to_string_lossy())
+                    )?;
                     if let Some(line) = symbol.lineno() {
                         write!(out, ":{line}")?;
                         if let Some(column) = symbol.colno() {
@@ -240,6 +287,20 @@ fn render_skipped(
         }
     }
     Ok(())
+}
+
+/// Whether a symbol names a path in reportify, e.g., `reportify::Report::new` or
+/// `<reportify[1a2b3c]::Report<E>>::new`, but not a path in a crate whose name only
+/// contains `reportify` or in a module named `reportify`.
+#[cfg(feature = "backtrace")]
+fn is_reportify(name: &str) -> bool {
+    name.match_indices("reportify").any(|(index, _)| {
+        let before = name[..index].chars().next_back();
+        let after = name[index + "reportify".len()..].chars().next();
+        // A path starting with `reportify`, not a module of that name in another crate.
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            && matches!(after, Some(':' | '['))
+    })
 }
 
 /// Whether a frame belongs to Rust's own panic machinery rather than to reportify or the

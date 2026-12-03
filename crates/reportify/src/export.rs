@@ -1,8 +1,7 @@
 //! Machine-readable export of a [`Report`](crate::Report), with redaction.
 
-use crate::annotation;
 use crate::annotation::Annotation;
-use crate::context::Context;
+use crate::erased::{AnyReport, MAX_NESTING, MAX_SOURCES};
 use crate::value::{Value, Visibility};
 
 /// Options controlling machine export.
@@ -94,6 +93,7 @@ pub enum ExportedAnnotation {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedField {
     /// Field key.
     pub key: String,
@@ -112,6 +112,7 @@ pub struct ExportedField {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedFrame {
     /// The symbol name, demangled, if resolved.
     pub symbol: Option<String>,
@@ -131,6 +132,7 @@ pub struct ExportedFrame {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedSpan {
     /// The span's name.
     pub name: String,
@@ -150,15 +152,31 @@ pub struct ExportedSpan {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ExportedReport {
-    /// Error type name.
+    /// Error type name, from [`Error::type_name`](crate::Error::type_name).
+    ///
+    /// By default, this is [`std::any::type_name`], whose output may change between
+    /// compiler versions. Use it for diagnostics only, and key on
+    /// [`error_code`](Self::error_code) instead.
     pub error_type: String,
-    /// Error code.
+    /// Code set on the report, or else the error's own code.
     pub error_code: Option<String>,
-    /// Headline message: the most recent [`Message`](crate::Message) annotation, falling
-    /// back to the error's own message. Usually the former. `Whatever` types never carry
-    /// their own message, so this is where their description actually lives.
+    /// The line a rendered report starts with: the most recent
+    /// [`Message`](crate::Message) annotation, or else the error's own message, or else
+    /// the error type name.
+    pub headline: String,
+    /// The error's own message, if it has one. `Whatever` types never carry their own
+    /// message; their description is the headline.
     pub error_message: Option<String>,
+    /// Messages of the chain of standard errors below the error, from
+    /// [`Error::source_error`](crate::Error::source_error), outermost first.
+    ///
+    /// At most 64 sources are followed along a chain, counting through erased reports
+    /// reached as sources, as a chain can be cyclic.
+    pub sources: Vec<String>,
+    /// Whether the chain has more sources than [`ExportedReport::sources`] holds.
+    pub sources_truncated: bool,
     /// The report's narrative.
     pub annotations: Vec<ExportedAnnotation>,
     /// Structured fields, redacted according to the requested [`ExportOptions`].
@@ -172,24 +190,77 @@ pub struct ExportedReport {
     /// `spantrace` feature; without it, always `None`.
     pub spantrace: Option<Vec<ExportedSpan>>,
     /// The report this report was escalated from, if any, recursively exported.
+    ///
+    /// Without one, this is an erased report found as the error or among its sources,
+    /// e.g., after a round trip through a standard error. With one, an erased report
+    /// among the sources appears in [`ExportedReport::sources`] as its headline.
     pub cause: Option<Box<ExportedReport>>,
     /// Independent, contributing factors attached to this report, recursively exported.
     pub factors: Vec<ExportedReport>,
+    /// Whether the cause and factors were omitted because the report is nested in 256
+    /// others, so that a long chain cannot overflow the stack.
+    pub nested_omitted: bool,
 }
 
-pub(crate) fn build(
-    error_type: &'static str,
-    error_message: Option<String>,
-    error_code: Option<&'static str>,
-    context: &Context,
+pub(crate) fn build(node: &dyn AnyReport, options: ExportOptions) -> ExportedReport {
+    build_at(node, options, 0, 0)
+}
+
+/// Export `node`, nested in `nesting` reports and reached by following `depth` sources
+/// of standard errors.
+///
+/// `depth` counts along the whole path from the root, across erased reports reached as
+/// sources and their causes and factors, so a cycle through them is bounded too, and so
+/// are sources that lead to reports whose causes lead to further sources.
+fn build_at(
+    node: &dyn AnyReport,
     options: ExportOptions,
+    depth: usize,
+    nesting: usize,
 ) -> ExportedReport {
+    let nested_omitted = nesting >= MAX_NESTING;
+    let context = node.context();
+    let erased_error = node.error_as_erased();
+    let mut sources = Vec::new();
+    let mut sources_truncated = false;
+    let mut source_report = None;
+    if erased_error.is_none() {
+        let mut followed = depth;
+        let mut source = node.error_source();
+        while let Some(error) = source {
+            followed += 1;
+            if followed > MAX_SOURCES {
+                sources_truncated = true;
+                break;
+            }
+            // An erased report among the sources continues the chain as a report. With a
+            // cause, the report has no place for it, so export its message as a source.
+            if let Some(erased) = crate::erased::as_erased(error)
+                && context.cause().is_none()
+            {
+                source_report = Some((erased, followed));
+                break;
+            }
+            sources.push(error.to_string());
+            source = error.source();
+        }
+    }
+    let cause = match (context.cause(), erased_error, source_report) {
+        _ if nested_omitted => None,
+        (Some(cause), _, _) => Some(build_at(cause.node(), options, depth, nesting + 1)),
+        (None, Some(erased), _) => Some(build_at(erased.node(), options, depth, nesting + 1)),
+        (None, None, Some((erased, followed))) => {
+            Some(build_at(erased.node(), options, followed, nesting + 1))
+        }
+        (None, None, None) => None,
+    };
     ExportedReport {
-        error_type: error_type.to_owned(),
-        error_code: error_code.map(str::to_owned),
-        error_message: annotation::headline(context.annotations())
-            .map(str::to_owned)
-            .or(error_message),
+        error_type: node.error_type_name().to_owned(),
+        error_code: node.error_code().map(str::to_owned),
+        headline: node.headline(),
+        error_message: node.error_message().map(ToString::to_string),
+        sources,
+        sources_truncated,
         annotations: context
             .annotations()
             .iter()
@@ -233,27 +304,22 @@ pub(crate) fn build(
         }),
         #[cfg(not(feature = "spantrace"))]
         spantrace: None,
-        cause: context.cause().map(|cause| {
-            Box::new(build(
-                cause.error_type_name(),
-                cause.error_message().map(ToString::to_string),
-                cause.error_code(),
-                cause.context(),
-                options,
-            ))
-        }),
-        factors: context
-            .factors()
-            .iter()
-            .map(|factor| {
-                build(
-                    factor.error_type_name(),
-                    factor.error_message().map(ToString::to_string),
-                    factor.error_code(),
-                    factor.context(),
-                    options,
-                )
-            })
-            .collect(),
+        // An erased report as the error or among the sources is the report it came from,
+        // so export it as the cause unless the report has one of its own.
+        cause: cause.map(Box::new),
+        factors: if nested_omitted {
+            Vec::new()
+        } else {
+            context
+                .factors()
+                .iter()
+                .map(|factor| build_at(factor.node(), options, depth, nesting + 1))
+                .collect()
+        },
+        nested_omitted: nested_omitted
+            && (context.cause().is_some()
+                || erased_error.is_some()
+                || source_report.is_some()
+                || !context.factors().is_empty()),
     }
 }

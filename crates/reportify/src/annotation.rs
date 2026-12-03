@@ -77,7 +77,8 @@ impl Message {
 
 /// Conversion into a [`Message`].
 ///
-/// Implemented for `&str`/`String`, so `report.message("...")` works directly, and for
+/// Implemented for strings and [`format_args!`], so `report.message("...")` works
+/// directly, and for
 /// `FnOnce() -> impl IntoMessage`, so `report.message(|| format!("..."))` works too,
 /// without paying for the `format!` unless the message is actually needed:
 /// [`Report::message`](crate::Report::message)/
@@ -114,6 +115,24 @@ impl IntoMessage for String {
     }
 }
 
+impl IntoMessage for &String {
+    fn into_message(self) -> Message {
+        Message::new(self.as_str())
+    }
+}
+
+impl IntoMessage for std::borrow::Cow<'_, str> {
+    fn into_message(self) -> Message {
+        Message::new(self.into_owned())
+    }
+}
+
+impl IntoMessage for std::fmt::Arguments<'_> {
+    fn into_message(self) -> Message {
+        Message::new(self.to_string())
+    }
+}
+
 impl<F, M> IntoMessage for F
 where
     F: FnOnce() -> M,
@@ -141,7 +160,7 @@ impl Suggestion {
 
 /// Conversion into a [`Suggestion`].
 ///
-/// Implemented the same way as [`IntoMessage`]: for `&str`/`String`, and for
+/// Implemented the same way as [`IntoMessage`]: for strings and [`format_args!`], and for
 /// `FnOnce() -> impl IntoSuggestion`, evaluated lazily only once a report actually exists
 /// to attach it to.
 pub trait IntoSuggestion {
@@ -158,6 +177,24 @@ impl IntoSuggestion for &str {
 impl IntoSuggestion for String {
     fn into_suggestion(self) -> Suggestion {
         Suggestion::new(self)
+    }
+}
+
+impl IntoSuggestion for &String {
+    fn into_suggestion(self) -> Suggestion {
+        Suggestion::new(self.as_str())
+    }
+}
+
+impl IntoSuggestion for std::borrow::Cow<'_, str> {
+    fn into_suggestion(self) -> Suggestion {
+        Suggestion::new(self.into_owned())
+    }
+}
+
+impl IntoSuggestion for std::fmt::Arguments<'_> {
+    fn into_suggestion(self) -> Suggestion {
+        Suggestion::new(self.to_string())
     }
 }
 

@@ -1,14 +1,17 @@
 //! Tree-drawing: connectors, indentation, and recursion over a report's narrative,
 //! fields, cause, and factors.
 
+use std::error::Error as StdError;
 use std::fmt::Display;
 
 use crate::annotation::Annotation;
 use crate::context::Context;
-use crate::erased::ErasedReport;
+use crate::erased::{AnyReport, MAX_NESTING};
 #[cfg(feature = "color")]
 use crate::render::styled;
-use crate::render::{Charset, ColorMode, Detail, RenderOptions, resolve_wrap_width, trailer};
+use crate::render::{
+    Charset, ColorMode, Detail, RenderOptions, escape_controls, resolve_wrap_width, trailer,
+};
 use crate::value::Visibility;
 
 struct Connectors {
@@ -48,7 +51,10 @@ const ASCII: Connectors = Connectors {
 /// report reached through a cause or a factor.
 enum Child<'a> {
     Line(String),
-    Report(&'a ErasedReport, ReportKind),
+    /// A nested report, with the number of sources followed to reach it.
+    Report(&'a dyn AnyReport, ReportKind, usize),
+    /// A source of a standard error and its position in the source chain.
+    Source(&'a (dyn StdError + 'static), usize),
 }
 
 /// Whether a nested report was reached through [`Context::cause`] or
@@ -77,15 +83,11 @@ struct Renderer<'a> {
     detail: Detail,
     wrap_width: Option<usize>,
     trailers: Vec<&'a Context>,
+    /// Number of reports being rendered, from the root to the current one.
+    nesting: usize,
 }
 
-pub(crate) fn render(
-    type_name: &'static str,
-    message: Option<&dyn Display>,
-    code: Option<&'static str>,
-    context: &Context,
-    options: RenderOptions,
-) -> String {
+pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
     let mut renderer = Renderer {
         out: String::new(),
         indent: String::new(),
@@ -97,8 +99,9 @@ pub(crate) fn render(
         detail: options.detail,
         wrap_width: resolve_wrap_width(options.wrap),
         trailers: Vec::new(),
+        nesting: 0,
     };
-    renderer.render_report(type_name, message, code, context, 0);
+    renderer.render_report(node, 0, 0);
     if renderer.detail == Detail::Verbose {
         for (index, context) in renderer.trailers.iter().enumerate() {
             trailer::render_trailer(
@@ -114,17 +117,22 @@ pub(crate) fn render(
 }
 
 impl<'a> Renderer<'a> {
-    fn render_report(
-        &mut self,
-        type_name: &'static str,
-        message: Option<&dyn Display>,
-        code: Option<&'static str>,
-        context: &'a Context,
-        prefix_len: usize,
-    ) {
-        let headline = headline(type_name, message, context);
-        let styled_headline = match code {
-            Some(code) => format!("{} [{code}]", style_headline(self.color, &headline)),
+    /// Render `node`, reached by following `depth` sources of standard errors.
+    fn render_report(&mut self, node: &'a dyn AnyReport, prefix_len: usize, depth: usize) {
+        // A report that only wraps an erased report adds nothing but a duplicate line, so
+        // render the erased report in its place.
+        let node = match node.error_as_erased() {
+            Some(erased) if is_bare(node.context()) => erased.node(),
+            _ => node,
+        };
+        let context = node.context();
+        let headline = escape_controls(&node.headline()).into_owned();
+        let styled_headline = match node.error_code() {
+            Some(code) => format!(
+                "{} [{}]",
+                style_headline(self.color, &headline),
+                escape_controls(code)
+            ),
             None => style_headline(self.color, &headline),
         };
         let wrapped_headline = self.wrap(&styled_headline, prefix_len);
@@ -132,10 +140,22 @@ impl<'a> Renderer<'a> {
 
         let mut children = Vec::new();
 
+        // A message annotation replaces the error's own message as the headline, so show
+        // the error's message below it instead of dropping it.
+        let erased_error = node.error_as_erased();
+        if erased_error.is_none()
+            && crate::annotation::headline(context.annotations()).is_some()
+            && let Some(message) = node.error_message()
+        {
+            children.push(Child::Line(
+                escape_controls(&message.to_string()).into_owned(),
+            ));
+        }
+
         if self.detail != Detail::Compact {
             children.push(Child::Line(format!(
                 "at {}",
-                style_location(self.color, context.location())
+                style_location(self.color, escape_controls(&context.location().to_string()))
             )));
         }
 
@@ -145,14 +165,23 @@ impl<'a> Renderer<'a> {
             } else {
                 format!("<redacted:{}>", field.visibility)
             };
-            children.push(Child::Line(format!("{}: {value}", field.key)));
+            children.push(Child::Line(format!(
+                "{}: {}",
+                escape_controls(&field.key),
+                escape_controls(&value)
+            )));
         }
 
         for annotation in other_annotations(context) {
             match annotation {
-                Annotation::Message { text, .. } => children.push(Child::Line(text.clone())),
+                Annotation::Message { text, .. } => {
+                    children.push(Child::Line(escape_controls(text).into_owned()));
+                }
                 Annotation::Suggestion { text, .. } => {
-                    children.push(Child::Line(style_suggestion(self.color, text)));
+                    children.push(Child::Line(style_suggestion(
+                        self.color,
+                        &escape_controls(text),
+                    )));
                 }
             }
         }
@@ -162,11 +191,23 @@ impl<'a> Renderer<'a> {
             children.push(Child::Line(format!("BACKTRACE ({})", self.trailers.len())));
         }
 
+        // Nested reports continue the path from the root, so the sources followed to
+        // reach this report still count towards `MAX_SOURCES`. Otherwise, sources leading
+        // to reports whose causes lead to further sources would add up without bound.
         if let Some(cause) = context.cause() {
-            children.push(Child::Report(cause, ReportKind::Cause));
+            children.push(Child::Report(cause.node(), ReportKind::Cause, depth));
+        }
+        // An erased report as the error is the report it came from, e.g., after a round
+        // trip through a standard error, so render it in full.
+        match erased_error {
+            Some(erased) => children.push(Child::Report(erased.node(), ReportKind::Cause, depth)),
+            None => children.extend(
+                node.error_source()
+                    .map(|source| source_child(source, depth + 1)),
+            ),
         }
         for factor in context.factors() {
-            children.push(Child::Report(factor, ReportKind::Factor));
+            children.push(Child::Report(factor.node(), ReportKind::Factor, depth));
         }
 
         self.render_children(children);
@@ -177,7 +218,7 @@ impl<'a> Renderer<'a> {
         while let Some(child) = children.next() {
             let previous_indent_len = self.indent.len();
             let is_last = children.peek().is_none();
-            let is_report = matches!(child, Child::Report(..));
+            let is_report = matches!(child, Child::Report(..) | Child::Source(..));
 
             self.out.push('\n');
             self.out.push_str(&self.indent);
@@ -217,15 +258,23 @@ impl<'a> Renderer<'a> {
                     let wrapped = self.wrap(&line, 0);
                     push_multiline(&mut self.out, &self.indent, &wrapped);
                 }
-                Child::Report(report, kind) => {
+                Child::Report(report, kind, depth) => {
                     self.out.push_str(kind.label());
-                    self.render_report(
-                        report.error_type_name(),
-                        report.error_message(),
-                        report.error_code(),
-                        report.context(),
-                        kind.label().chars().count(),
-                    );
+                    if self.nesting >= MAX_NESTING {
+                        self.out.push_str("further reports omitted");
+                    } else {
+                        self.nesting += 1;
+                        self.render_report(report, kind.label().chars().count(), depth);
+                        self.nesting -= 1;
+                    }
+                }
+                Child::Source(source, depth) => {
+                    const LABEL: &str = "source: ";
+                    self.out.push_str(LABEL);
+                    let wrapped = self.wrap(&escape_controls(&source.to_string()), LABEL.len());
+                    push_multiline(&mut self.out, &self.indent, &wrapped);
+                    let next = source.source().map(|next| source_child(next, depth + 1));
+                    self.render_children(next.into_iter().collect());
                 }
             }
 
@@ -344,11 +393,28 @@ fn style_suggestion(_color: ColorMode, text: &str) -> String {
     format!("suggestion: {text}")
 }
 
-fn headline(type_name: &'static str, message: Option<&dyn Display>, context: &Context) -> String {
-    crate::annotation::headline(context.annotations())
-        .map(ToOwned::to_owned)
-        .or_else(|| message.map(ToString::to_string))
-        .unwrap_or_else(|| type_name.to_owned())
+/// Whether a context has nothing to show besides its location and backtrace.
+fn is_bare(context: &Context) -> bool {
+    context.code.is_none()
+        && context.annotations().is_empty()
+        && context.fields().is_empty()
+        && context.cause().is_none()
+        && context.factors().is_empty()
+}
+
+/// The child for a standard error reached as the `depth`-th source: an erased report in
+/// full, or else the error's message with its own sources below it.
+///
+/// `depth` counts across erased reports reached as sources, so a cycle through them is
+/// bounded too.
+fn source_child<'a>(source: &'a (dyn StdError + 'static), depth: usize) -> Child<'a> {
+    if depth > crate::erased::MAX_SOURCES {
+        return Child::Line("further sources omitted".to_owned());
+    }
+    match crate::erased::as_erased(source) {
+        Some(erased) => Child::Report(erased.node(), ReportKind::Cause, depth),
+        None => Child::Source(source, depth),
+    }
 }
 
 /// Annotations other than the one used as the headline: earlier messages (if `.message()`

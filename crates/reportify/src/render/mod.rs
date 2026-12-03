@@ -142,9 +142,10 @@ configuration is invalid
 mod trailer;
 mod tree;
 
+#[cfg(feature = "color")]
 use std::fmt::Display;
 
-use crate::context::Context;
+use crate::erased::AnyReport;
 
 /// Options controlling how a report renders as text.
 ///
@@ -348,14 +349,21 @@ pub enum WrapMode {
     AutoStderr,
 }
 
-pub(crate) fn render(
-    type_name: &'static str,
-    message: Option<&dyn Display>,
-    code: Option<&'static str>,
-    context: &Context,
-    options: RenderOptions,
-) -> String {
-    tree::render(type_name, message, code, context, options)
+pub(crate) fn render(node: &dyn AnyReport, options: RenderOptions) -> String {
+    tree::render(node, options)
+}
+
+/// Format a report for [`Display`](std::fmt::Display): its headline, or with `{:#}`, the
+/// whole report.
+///
+/// Neither depends on the terminal: the alternate form never uses colors or wraps. Both
+/// escape control characters.
+pub(crate) fn display(node: &dyn AnyReport, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if f.alternate() {
+        f.write_str(&render(node, RenderOptions::new().color(ColorMode::Never)))
+    } else {
+        f.write_str(&escape_controls(&node.headline()))
+    }
 }
 
 /// Apply a [`ColorMode`] to a `console` style: check stdout or stderr for
@@ -397,4 +405,33 @@ pub(crate) fn resolve_wrap_width(wrap: WrapMode) -> Option<usize> {
         WrapMode::Fixed(width) => Some(width),
         WrapMode::Never | WrapMode::AutoStdout | WrapMode::AutoStderr => None,
     }
+}
+
+/// Replace control characters other than line breaks and tabs, and bidirectional
+/// overrides and isolates, with escapes, so that text from errors and reports can neither
+/// control the terminal it is written to nor reorder the text around it.
+///
+/// Bidirectional marks (U+061C, U+200E, U+200F) only affect neighboring neutral
+/// characters and belong in correctly written right-to-left text, so they are kept.
+pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(is_escaped) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_escaped(c) {
+            escaped.extend(c.escape_unicode());
+        } else {
+            escaped.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(escaped)
+}
+
+fn is_escaped(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
 }

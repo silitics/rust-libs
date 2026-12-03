@@ -1,5 +1,4 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![warn(missing_docs)]
 //! Typed error reports with structured diagnostic context, causes and contributing
 //! factors, configurable rendering, and panic capture.
 //!
@@ -54,9 +53,11 @@
 //!
 //! # Capturing Panics
 //!
-//! A panic caught with [`catch_unwind`] becomes a [`Report<Panicked>`], with a real
-//! backtrace and location. A bare [`std::panic::catch_unwind`] cannot recover either on
-//! its own, since by the time it returns, the stack has already unwound. [`Panicked`]
+//! A panic caught with [`catch_unwind`] becomes a [`Report<Panicked>`], with the panic's
+//! location and, if backtraces are enabled, its backtrace. A bare
+//! [`std::panic::catch_unwind`] cannot recover either on its own, since by the time it
+//! returns, the stack has already unwound. Both are best effort: see [`catch_unwind`] for
+//! the cases where they are not available. [`Panicked`]
 //! keeps the raw panic payload, not just an extracted message, so callers can still tell
 //! a genuine bug apart from a deliberate, non-error use of `resume_unwind`, e.g., as a
 //! cancellation signal.
@@ -77,13 +78,13 @@
 //!
 //! [`ResultExt::log_error`]/[`ResultExt::log_warning`]/[`ResultExt::log_info`] log a
 //! report through `tracing` at the matching level and return the success value as an
-//! `Option`, discarding the report either way; [`ResultExt::ignore`] is `log_error` with
-//! the value discarded too. The rendered report becomes the event's message; the
-//! error's [`Error::type_name`] and [`Error::code`] (when it has one) are attached as
-//! separate `error.type`/`error.code` fields, so a structured subscriber can filter or
-//! group on them without parsing the message text. `tracing` is consequently always a
-//! dependency, not an opt-in feature: these are the only methods that actually consume
-//! a report, rather than annotate or propagate it further.
+//! `Option`, discarding the report either way. The rendered report becomes the event's
+//! message. The error's [`Error::type_name`] and the report's code (from
+//! [`Report::code`], or else [`Error::code`]) are attached as separate
+//! `error.type`/`error.code` fields, and the calling location as `code.file.path` and
+//! `code.line.number`, so a structured subscriber can filter or group on them without
+//! parsing the message text. `tracing` is therefore a required dependency rather than an
+//! opt-in feature.
 //!
 //! # Export
 //!
@@ -100,10 +101,12 @@
 //!
 //! # Rendering
 //!
-//! `Display` (`{report}`) and `Debug` (`{report:?}`) render a report as a tree, causes
-//! and factors nested under arrows, the way [`Report::escalate`] and
-//! [`Report::with_factor`]/[`Report::with_factors`] built them. `Debug` additionally
-//! shows captured backtraces and span traces.
+//! `Debug` (`{report:?}`) renders a report as a tree, causes and factors nested under
+//! arrows, the way [`Report::escalate`] and
+//! [`Report::with_factor`]/[`Report::with_factors`] built them, with the sources of
+//! wrapped standard errors and any captured backtraces and span traces. `Display` shows
+//! only the headline (`{report}`), or the tree without colors (`{report:#}`), so its
+//! output never depends on the terminal.
 //!
 //! [`Report::render`] takes explicit [`render::RenderOptions`] for anything else: plain
 //! ASCII instead of Unicode box-drawing, forced or disabled color, or a compact view
@@ -121,6 +124,16 @@
 //! also `Report::new`/`Context::capture` on one end and the runtime's launch machinery on
 //! the other. This needs the `backtrace` feature; without it, a captured backtrace
 //! renders unfiltered.
+//!
+//! Rendering, including `Display`, escapes control characters other than line breaks and
+//! tabs, and bidirectional overrides and isolates, wherever they occur, including in
+//! backtraces and span traces. Text from an error therefore cannot control the terminal
+//! or reorder the rest of the report. Bidirectional marks, which right-to-left text
+//! needs, are kept. Export keeps all text as it is.
+//!
+//! Backtrace symbols are resolved when a report is first rendered or exported, not when
+//! it is created. A frame in a library that was unloaded in between, e.g., with
+//! `dlclose`, therefore resolves to the wrong symbol or none.
 //!
 //! A configuration file that could not be read at all, escalated into a higher-level
 //! error with a field and a suggestion attached, renders like this:
@@ -171,9 +184,51 @@
 //!   [`render::ColorMode::AutoStderr`] behave like [`render::ColorMode::Never`].
 //! - `spantrace` (enabled by default) captures a `tracing-error` span trace alongside the
 //!   backtrace, so a report also shows which `tracing` spans were active when it was
-//!   created.
-//! - `serde` derives `Serialize` for [`export::ExportedReport`] and the other exported
-//!   types, for shipping structured logs.
+//!   created. Span traces stay empty unless the application's subscriber includes
+//!   `tracing_error::ErrorLayer`.
+//! - `serde` derives `Serialize` and `Deserialize` for [`export::ExportedReport`] and the
+//!   other exported types, for shipping structured logs.
+//!
+//! Features are additive across a build. Libraries should depend on `reportify` with
+//! `default-features = false` and enable only what they need, so that applications
+//! decide whether to pay for backtraces, span traces, and colors.
+//!
+//! # Standard Errors
+//!
+//! [`Report<E>`] does not implement [`std::error::Error`]. If it did, a blanket
+//! conversion between reports and standard errors would conflict with the conversions
+//! reportify provides; convert standard errors into reports explicitly, e.g., with
+//! [`ResultExt::whatever`] or [`ResultExt::report`]. Where an API expects a standard
+//! error, erase the report:
+//! [`ErasedReport`] implements [`std::error::Error`], with the report's cause as its
+//! [`source`](std::error::Error::source), and reports convert into
+//! `Box<dyn std::error::Error + Send + Sync>`. Nothing is lost: downcast the box back to
+//! an [`ErasedReport`] and use [`ErasedReport::downcast_error`] to reach the typed error.
+//!
+//! ```
+//! use std::error::Error as _;
+//!
+//! use reportify::{ErasedReport, Report, ResultExt, new_whatever_type};
+//!
+//! new_whatever_type! { ReadError }
+//!
+//! fn read() -> Result<Vec<u8>, Report<ReadError>> {
+//!     std::fs::read("/nonexistent").whatever("unable to read data")
+//! }
+//!
+//! let error = std::io::Error::other(read().unwrap_err());
+//! let report = error
+//!     .get_ref()
+//!     .and_then(|inner| inner.downcast_ref::<ErasedReport>())
+//!     .unwrap();
+//! assert_eq!(report.to_string(), "unable to read data");
+//! assert!(report.source().is_some());
+//! ```
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 mod annotation;
 mod backtrace;
@@ -204,6 +259,3 @@ pub use panic::{
 };
 pub use report::Report;
 pub use value::{Field, Value, Visibility};
-
-/// A result whose error is a [`Report`].
-pub type Result<T, E> = std::result::Result<T, Report<E>>;

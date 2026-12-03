@@ -1,6 +1,7 @@
 //! Extension traits for errors and results.
 
 use std::fmt::{Debug, Display};
+use std::panic::Location;
 
 use crate::annotation::{IntoMessage, IntoSuggestion};
 use crate::error::{Error, Whatever};
@@ -15,12 +16,8 @@ pub trait ErrorExt: Error + Sized {
     /// Escalate this error directly into a differently-typed report.
     fn escalate<F: Error>(self, error: F) -> Report<F>;
 
-    /// Convert this error into a freeform [`Whatever`] report.
-    ///
-    /// # Panics
-    ///
-    /// Does not panic; the description is required so there is no way to construct a
-    /// report without one.
+    /// Convert this error into a freeform [`Whatever`] report, with this error as its
+    /// cause.
     fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Report<F>;
 
     /// Convert this error into a freeform [`Whatever`] report with a lazily computed
@@ -102,6 +99,13 @@ pub trait ResultExt<T, Err: Error> {
     /// Returns `Err` exactly when `self` was `Err`.
     fn message(self, message: impl IntoMessage) -> Result<T, Report<Err>>;
 
+    /// Set a stable, machine-readable code on the report, if any. See [`Report::code`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` exactly when `self` was `Err`.
+    fn code(self, code: &'static str) -> Result<T, Report<Err>>;
+
     /// Add a suggestion to the report, if any.
     ///
     /// # Errors
@@ -135,6 +139,12 @@ pub trait ResultExt<T, Err: Error> {
     /// The rendered report is the event's message; `error.type` and `error.code` (when
     /// the error has one) are attached as separate `tracing` fields, so a structured
     /// subscriber can filter or group on them without parsing the message text.
+    ///
+    /// The caller's file and line are attached as `code.file.path` and
+    /// `code.line.number`, following OpenTelemetry's conventions. The event's target is
+    /// `reportify::ext`, not the caller's module, as `tracing` fixes targets at compile
+    /// time, so filters for the caller's module do not apply to it. Log through `tracing`
+    /// directly where that matters, e.g., `tracing::error!("{report:#}")`.
     fn log_error(self) -> Option<T>;
 
     /// Log the report at warning level, if any, and return the value.
@@ -146,9 +156,6 @@ pub trait ResultExt<T, Err: Error> {
     ///
     /// See [`ResultExt::log_error`] for exactly which fields are attached.
     fn log_info(self) -> Option<T>;
-
-    /// Log the report at error level, if any, and discard the value.
-    fn ignore(self);
 
     /// Unwrap the value, treating an error as a bug in the program rather than an
     /// external failure.
@@ -163,14 +170,16 @@ pub trait ResultExt<T, Err: Error> {
     ///
     /// Panics, showing `invariant` and the full rendered report, if `self` was `Err`.
     /// Escalates the original report first, so the panic shows this call's own location
-    /// and backtrace (where the assumption was made) with the original report nested
-    /// underneath as its cause (where the failure actually happened) — both are usually
-    /// needed to debug a violated invariant. If left uncaught, this prints just that
+    /// (where the assumption was made) with the original report nested underneath as
+    /// its cause (where the failure actually happened). Both are usually needed to
+    /// debug a violated invariant. Like [`Report::escalate`](crate::Report::escalate),
+    /// this only captures a backtrace if the original report's chain has none or its
+    /// nearest one is from another thread. If left uncaught, this prints just that
     /// rendered text to stderr, not the default panic hook's own "thread panicked at"
     /// banner and (with `RUST_BACKTRACE` set) its separate, unfiltered backtrace, which
     /// would otherwise show up redundantly right next to the ones already inside the
     /// rendered report.
-    fn assert_ok(self, invariant: impl IntoMessage) -> T;
+    fn expect_ok(self, invariant: impl IntoMessage) -> T;
 }
 
 impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
@@ -224,6 +233,11 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
+    fn code(self, code: &'static str) -> Result<T, Report<E>> {
+        self.report().map_err(|report| report.code(code))
+    }
+
+    #[track_caller]
     fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<E>> {
         match self.report() {
             Ok(value) => Ok(value),
@@ -266,19 +280,13 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn ignore(self) {
-        self.report().ignore();
-    }
-
-    #[track_caller]
-    fn assert_ok(self, invariant: impl IntoMessage) -> T {
-        self.report().assert_ok(invariant)
+    fn expect_ok(self, invariant: impl IntoMessage) -> T {
+        self.report().expect_ok(invariant)
     }
 }
 
-/// Marker error escalated into by [`ResultExt::assert_ok`], so the resulting panic
-/// carries the assert call's own location and backtrace, with the original report kept
-/// as its cause.
+/// Marker error escalated into by [`ResultExt::expect_ok`], so the resulting panic
+/// carries the call's own location, with the original report kept as its cause.
 struct InvariantViolation;
 
 impl Debug for InvariantViolation {
@@ -345,6 +353,10 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         }
     }
 
+    fn code(self, code: &'static str) -> Result<T, Report<E>> {
+        self.map_err(|report| report.code(code))
+    }
+
     #[track_caller]
     fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<E>> {
         match self {
@@ -365,54 +377,62 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
         self.map_err(|report| report.field_debug(key, value))
     }
 
+    #[track_caller]
     fn log_error(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::error!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
-                    "{report}"
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
+                    "{report:#}"
                 );
                 None
             }
         }
     }
 
+    #[track_caller]
     fn log_warning(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::warn!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
-                    "{report}"
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
+                    "{report:#}"
                 );
                 None
             }
         }
     }
 
+    #[track_caller]
     fn log_info(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
             Err(report) => {
+                let caller = Location::caller();
                 tracing::info!(
                     error.r#type = report.error().type_name(),
-                    error.code = report.error().code(),
-                    "{report}"
+                    error.code = report.node().error_code(),
+                    code.file.path = caller.file(),
+                    code.line.number = caller.line(),
+                    "{report:#}"
                 );
                 None
             }
         }
     }
 
-    fn ignore(self) {
-        let _ = self.log_error();
-    }
-
     #[track_caller]
-    fn assert_ok(self, invariant: impl IntoMessage) -> T {
+    fn expect_ok(self, invariant: impl IntoMessage) -> T {
         match self {
             Ok(value) => value,
             Err(report) => {
@@ -420,9 +440,21 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
                 let escalated = report
                     .escalate(InvariantViolation)
                     .message(format!("violated invariant: {}", message.text));
-                let rendered =
-                    crate::panic::decorate_with_pretty_panic_options(format!("{escalated:?}"));
-                crate::panic::panic_rendered(rendered)
+                // The payload goes wherever panic consumers send it, so it has no colors.
+                // The hook prints the colored rendering to the terminal.
+                let plain = crate::panic::decorate_with_pretty_panic_options(
+                    escalated.render(
+                        crate::render::RenderOptions::default()
+                            .verbose()
+                            .color(crate::render::ColorMode::Never),
+                    ),
+                    crate::render::ColorMode::Never,
+                );
+                let colored = crate::panic::decorate_with_pretty_panic_options(
+                    format!("{escalated:?}"),
+                    crate::render::ColorMode::AutoStderr,
+                );
+                crate::panic::panic_rendered(plain, colored)
             }
         }
     }

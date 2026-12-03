@@ -1,5 +1,4 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![warn(missing_docs)]
 //! Typed error reports with structured diagnostic context, causes and contributing
 //! factors, configurable rendering, and panic capture.
 //!
@@ -225,6 +224,11 @@
 //! assert_eq!(report.to_string(), "unable to read data");
 //! assert!(report.source().is_some());
 //! ```
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 mod annotation;
 mod backtrace;

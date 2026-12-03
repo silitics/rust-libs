@@ -28,7 +28,6 @@
               taplo
               shellcheck
               clang
-              mold
             ];
           };
         }

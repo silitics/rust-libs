@@ -21,3 +21,7 @@ confidence-threshold = 0.96
 
 [bans]
 multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

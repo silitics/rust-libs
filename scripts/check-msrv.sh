@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check every crate that declares a minimum Rust version with that version.
+# Check every feature of every crate that declares a minimum Rust version with that
+# version.
 set -euo pipefail
 
 repository_root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,6 +14,5 @@ for manifest in crates/*/Cargo.toml; do
     crate=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)
     echo "Checking $crate with Rust $version"
     rustup toolchain install "$version" --profile minimal --no-self-update
-    cargo "+$version" check -p "$crate" --all-features
-    cargo "+$version" check -p "$crate" --no-default-features
+    cargo "+$version" hack check -p "$crate" --each-feature --no-dev-deps
 done

@@ -1,11 +1,15 @@
 [package]
 name = "si-observability"
 version = "0.1.5"
-description = "This crate provides a reusable basis for developing applications with strong, built-in observability."
+description = "Set up logging, tracing, and OTLP export for applications built on tracing."
 edition = "2024"
+rust-version = "1.88"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["observability", "logging", "tracing", "opentelemetry", "otlp"]
+categories = ["development-tools::debugging"]
 
 [dependencies]
 console.workspace = true
@@ -18,9 +22,9 @@ clap = { workspace = true, optional = true, features = ["derive"] }
 
 # OTLP-related dependencies. HTTPS export trusts the operating system's trust store.
 opentelemetry = { workspace = true, optional = true }
-opentelemetry-appender-tracing = { workspace = true, optional = true, features = ["experimental_use_tracing_span_context"] }
-opentelemetry-otlp = { workspace = true, features = ["metrics", "reqwest-rustls"], optional = true }
-opentelemetry_sdk = { workspace = true, features = ["rt-tokio"], optional = true }
+opentelemetry-appender-tracing = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true, features = ["http-proto", "logs", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry_sdk = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 
 [features]

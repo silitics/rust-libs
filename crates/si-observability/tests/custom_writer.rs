@@ -23,6 +23,7 @@ impl io::Write for Buffer {
     }
 }
 
+/// Verifies that a custom writer receives events at the default level only.
 #[test]
 fn custom_writers_receive_events_at_the_default_level() {
     let buffer = Buffer::default();

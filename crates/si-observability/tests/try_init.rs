@@ -2,6 +2,7 @@
 
 use si_observability::Initializer;
 
+/// Verifies that initializing a second time fails instead of panicking.
 #[test]
 fn second_initializations_fail() {
     let _guard = Initializer::new("SI_OBSERVABILITY_TEST")

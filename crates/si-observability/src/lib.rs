@@ -1,6 +1,5 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-//! This crate provides a reusable basis for developing applications with strong, built-in
-//! observability.
+//! Set up logging, tracing, and OTLP export for applications built on [`tracing`].
 //!
 //! **Note: This crate is intended for internal use within applications developed by
 //! [Silitics]. It is open-source and you are free to use it for whatever purpose you see
@@ -8,14 +7,11 @@
 //!
 //! [Silitics]: https://silitics.com
 //!
-//! At Silitics, we consider observability a fundamental aspect of building reliable and
-//! maintainable systems. This crate builds upon the well-established [`tracing`]
-//! ecosystem, which we rely on for instrumentation and structured logging. On top of
-//! [`tracing`], this crate provides a reusable basis for configuration and logging
-//! initialization—reducing boilerplate, promoting best practices, and supporting useful
-//! log output for users at the console and the integration with observability platforms.
-//! Most functionality provided by this crate is gated by feature flags and can be
-//! configured via environment variables at runtime.
+//! Applications instrument their code with [`tracing`]. This crate sets up the global
+//! subscriber that turns this instrumentation into log output for users at the console
+//! and, optionally, into traces and logs for observability platforms. Environment
+//! variables configure it at runtime, and feature flags select the integrations that an
+//! application compiles in.
 //!
 //! The [`Initializer`] is the primary interface for setting everything up. Here is a
 //! minimal example:
@@ -72,16 +68,17 @@
 //!
 //! ## OpenTelemetry
 //!
-//! When the `otlp` feature is enabled, this crate supports exporting traces via [OTLP] to
+//! When the `otlp` feature is enabled, this crate exports traces and logs via [OTLP] to
 //! monitoring and observability tools. While primarily intended for monitoring cloud
 //! applications, this can also be useful for local debugging.
 //!
 //! [OTLP]: https://opentelemetry.io/docs/specs/otel/protocol/
 //!
 //! At runtime, OTLP export is enabled and configured via the `APP_LOG_OTLP` environment
-//! variable using [`EnvFilter`] directives. Additional environment variables, e.g., for
-//! the configuration of OTLP endpoints and headers, follow the [OpenTelemetry standard].
-//! At the moment, trace export is limited to the `http/protobuf` protocol. HTTPS
+//! variable using [`EnvFilter`] directives. `APP_LOG_OTLP_TRACES` and `APP_LOG_OTLP_LOGS`
+//! take precedence for traces and logs, respectively. Additional environment variables,
+//! e.g., for the configuration of OTLP endpoints and headers, follow the [OpenTelemetry
+//! standard]. At the moment, export is limited to the `http/protobuf` protocol. HTTPS
 //! endpoints are verified against the operating system's trust store.
 //!
 //! You can use the variable `OTEL_RESOURCE_ATTRIBUTES` to set OpenTelemetry resource
@@ -110,12 +107,15 @@
 //! This crate has the following feature flags:
 //!
 //! - `clap4`: Support for [`clap`][clap] (version 4) CLI arguments.
-//! - `otlp`: Support for exporting traces via [OTLP].
+//! - `otlp`: Export traces and logs via [OTLP]. `otlp-traces` and `otlp-logs` enable
+//!   either alone.
 //! - `span-traces`: Record the active spans for `tracing-error` span traces, such as
 //!   those that `reportify` captures.
+//! - `full`: All of the above.
 
 use core::fmt;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use tracing::level_filters::LevelFilter;
@@ -128,6 +128,11 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 mod sealed;
+
+/// Tests the examples in the README.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
 
 #[cfg(feature = "clap4")]
 pub mod clap4;
@@ -272,15 +277,18 @@ impl std::error::Error for InitError {
 }
 
 /// Writer for log messages to stderr, shared by clones of an [`Initializer`].
+///
+/// A panic while writing can at worst garble log output, so the writer is unwind safe,
+/// which keeps [`Initializer`] unwind safe as well.
 #[derive(Clone)]
-struct StderrWriter(Arc<BoxMakeWriter>);
+struct StderrWriter(Arc<AssertUnwindSafe<BoxMakeWriter>>);
 
 impl StderrWriter {
     fn new<W>(writer: W) -> Self
     where
         W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
     {
-        Self(Arc::new(BoxMakeWriter::new(writer)))
+        Self(Arc::new(AssertUnwindSafe(BoxMakeWriter::new(writer))))
     }
 }
 

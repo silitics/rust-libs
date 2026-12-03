@@ -40,7 +40,7 @@
 //! assert!(!rendered.contains("factor: "));
 //!
 //! let factors_only = Report::<ConfigError>::whatever("configuration is invalid")
-//!     .with_factors(vec![
+//!     .factors(vec![
 //!         Report::<ValidationError>::whatever("port must be between 1 and 65535"),
 //!         Report::<ValidationError>::whatever("unknown log level `verbos`"),
 //!     ]);

@@ -3,7 +3,7 @@ use std::panic::AssertUnwindSafe;
 use crate::export::ExportOptions;
 use crate::render::{ColorMode, RenderOptions, WrapMode};
 use crate::{
-    ErasedReport, ErrorExt, Report, ResultExt, Value, Visibility, catch_unwind,
+    ErasedReport, ErrorExt, PrettyPanicOptions, Report, ResultExt, Value, Visibility, catch_unwind,
     install_pretty_panic_hook, new_whatever_type,
 };
 
@@ -231,7 +231,7 @@ fn result_ext_on_report_expect_ok_captures_the_real_caller_location_and_shows_th
 }
 
 // Tested directly against `apply_pretty_panic_options`, not through the
-// `install_pretty_panic_hook_with`/`PRETTY_PRINT` global: that `OnceLock` can only ever
+// `install_pretty_panic_hook`/`PRETTY_PRINT` global: that `OnceLock` can only ever
 // be set once for the whole test binary, so a test relying on it would be dependent on
 // whichever test happens to set it first.
 #[test]
@@ -239,8 +239,8 @@ fn expect_ok_panic_includes_report_to_suggestion_and_fields_as_a_footer() {
     let report = Report::<TestError>::whatever("must not happen");
     let rendered = format!("{report:?}");
     let options = crate::PrettyPanicOptions::new()
-        .with_report_to("https://example.com/issues/new")
-        .with_field("version", "1.2.3");
+        .report_to("https://example.com/issues/new")
+        .field("version", "1.2.3");
     let footed =
         crate::panic::append_pretty_panic_footer(rendered.clone(), &options, ColorMode::Never);
     // The footer is appended after the report's own rendering, not attached to it.
@@ -307,10 +307,10 @@ fn escalate_nests_self_as_cause_without_modifying_it() {
 }
 
 #[test]
-fn with_factors_merges_multiple_independent_failures() {
+fn factors_merge_multiple_independent_failures() {
     let a = Report::<TestError>::whatever("hook a failed");
     let b = Report::<TestError>::whatever("hook b failed");
-    let merged = Report::new(OtherError(())).with_factors(vec![a, b]);
+    let merged = Report::new(OtherError(())).factors(vec![a, b]);
     assert_eq!(merged.context().factors().len(), 2);
 }
 
@@ -329,7 +329,7 @@ fn export_redacts_non_public_fields_by_default() {
     assert!(token.redacted);
     assert_eq!(token.value, None);
 
-    let exported = report.export_with(ExportOptions::new().with_sensitive().with_secrets());
+    let exported = report.export_with(ExportOptions::new().include_sensitive().include_secrets());
     let token = exported
         .fields
         .iter()
@@ -351,7 +351,7 @@ fn export_mirrors_cause() {
 #[test]
 fn export_mirrors_factors() {
     let factor = Report::<TestError>::whatever("factor");
-    let report = Report::new(OtherError(())).with_factor(factor);
+    let report = Report::new(OtherError(())).factor(factor);
     let exported = report.export();
     assert_eq!(exported.factors.len(), 1);
     assert_eq!(
@@ -376,13 +376,13 @@ fn export_headline_comes_from_the_message_annotation() {
 #[test]
 fn export_excludes_backtrace_by_default_includes_when_requested() {
     let report = Report::<TestError>::whatever("failed");
-    if !report.context().has_backtrace() {
+    if !report.context().backtrace().is_captured() {
         // Backtraces are opt-in (`RUST_BACKTRACE=1`); nothing to check without one.
         return;
     }
     assert_eq!(report.export().backtrace, None);
     let frames = report
-        .export_with(ExportOptions::new().with_backtrace())
+        .export_with(ExportOptions::new().include_backtrace())
         .backtrace
         .expect("backtrace must be exported when requested");
     assert_ne!(frames.len(), 0);
@@ -397,7 +397,7 @@ fn export_excludes_spantrace_by_default_includes_when_requested() {
     }
     assert_eq!(report.export().spantrace, None);
     let spans = report
-        .export_with(ExportOptions::new().with_spantrace())
+        .export_with(ExportOptions::new().include_spantrace())
         .spantrace
         .expect("spantrace must be exported when requested");
     assert_ne!(spans.len(), 0);
@@ -442,9 +442,9 @@ fn serde_export_round_trips_through_json() {
     let factor = Report::<TestError>::whatever("a factor");
     let report = inner
         .escalate(OtherError(()))
-        .with_factor(factor)
+        .factor(factor)
         .secret_field("token", "abc123");
-    let exported = report.export_with(ExportOptions::new().with_sensitive().with_secrets());
+    let exported = report.export_with(ExportOptions::new().include_sensitive().include_secrets());
 
     let json = serde_json::to_string(&exported).expect("export must serialize");
     let round_tripped: crate::export::ExportedReport =
@@ -457,11 +457,11 @@ fn serde_export_round_trips_through_json() {
 #[test]
 fn serde_export_backtrace_is_structured_frames() {
     let report = Report::<TestError>::whatever("failed");
-    if !report.context().has_backtrace() {
+    if !report.context().backtrace().is_captured() {
         // Backtraces are opt-in (`RUST_BACKTRACE=1`); nothing to check without one.
         return;
     }
-    let exported = report.export_with(ExportOptions::new().with_backtrace());
+    let exported = report.export_with(ExportOptions::new().include_backtrace());
     let json = serde_json::to_value(exported).expect("report export must serialize");
     let frame = &json["backtrace"][0];
     for key in ["symbol", "file", "line", "column", "address"] {
@@ -507,7 +507,7 @@ fn catch_unwind_does_not_catch_successful_execution() {
 // manually with a throwaway crate instead.
 #[test]
 fn install_pretty_panic_hook_does_not_disturb_catch_unwind() {
-    install_pretty_panic_hook();
+    install_pretty_panic_hook(PrettyPanicOptions::default());
     let result = catch_unwind(AssertUnwindSafe(|| {
         panic!("boom");
     }));
@@ -541,7 +541,7 @@ fn render_indents_continuation_lines_of_multiline_fields_and_suggestions() {
 #[test]
 fn render_indents_continuation_lines_of_a_multiline_nested_headline() {
     let inner = Report::<TestError>::whatever("inner first\ninner second");
-    let report = Report::<OtherError>::whatever("outer").with_factor(inner);
+    let report = Report::<OtherError>::whatever("outer").factor(inner);
     let text = report.render(RenderOptions::new());
     assert!(
         !text.lines().any(|line| line == "inner second"),
@@ -606,7 +606,7 @@ fn render_wrap_never_breaks_a_single_word_mid_word() {
 #[test]
 fn render_wrap_accounts_for_the_nested_report_label_on_the_first_line() {
     let inner = Report::<TestError>::whatever("word ".repeat(30).trim_end().to_owned());
-    let report = Report::<OtherError>::whatever("outer").with_factor(inner);
+    let report = Report::<OtherError>::whatever("outer").factor(inner);
     let text = report.render(
         RenderOptions::new()
             .color(ColorMode::Never)
@@ -627,7 +627,7 @@ fn render_ascii_uses_no_unicode_box_drawing() {
     let inner = Report::<TestError>::whatever("inner failure");
     let report = inner
         .escalate(OtherError(()))
-        .with_factor(Report::<TestError>::whatever("a factor"));
+        .factor(Report::<TestError>::whatever("a factor"));
     let text = report.render(RenderOptions::new().ascii());
     for unicode_connector in ['├', '╰', '│', '╴', '▶'] {
         assert!(
@@ -644,7 +644,7 @@ fn render_labels_cause_and_factor_differently() {
     assert!(text.contains("cause: "), "got:\n{text}");
     assert!(!text.contains("factor: "), "got:\n{text}");
 
-    let factors_only = Report::<OtherError>::whatever("outer failure").with_factors(vec![
+    let factors_only = Report::<OtherError>::whatever("outer failure").factors(vec![
         Report::<TestError>::whatever("factor a"),
         Report::<TestError>::whatever("factor b"),
     ]);
@@ -666,7 +666,10 @@ fn render_compact_omits_locations_full_includes_them() {
 fn render_verbose_shows_backtrace_marker_exactly_when_captured() {
     let report = Report::<TestError>::whatever("failed");
     let text = report.render(RenderOptions::new().verbose());
-    assert_eq!(text.contains("BACKTRACE"), report.context().has_backtrace());
+    assert_eq!(
+        text.contains("BACKTRACE"),
+        report.context().backtrace().is_captured()
+    );
 }
 
 #[cfg(feature = "color")]
@@ -751,7 +754,7 @@ fn print_and_eprint_do_not_panic() {
 #[test]
 fn render_verbose_backtrace_skips_reportifys_own_frames() {
     let report = Report::<TestError>::whatever("failed");
-    if !report.context().has_backtrace() {
+    if !report.context().backtrace().is_captured() {
         // Backtraces are opt-in (`RUST_BACKTRACE=1`); nothing to check without one.
         return;
     }
@@ -1130,8 +1133,29 @@ fn erased_reports_downcast_back_into_typed_reports() {
 #[test]
 fn report_codes_take_precedence_over_error_codes() {
     let report = std::io::Error::other("boom").report().code("E_IO");
+    assert_eq!(report.error_code(), Some("E_IO"));
     assert_eq!(report.export().error_code.as_deref(), Some("E_IO"));
     assert!(format!("{report:#}").contains("[E_IO]"));
+    let erased = ErasedReport::from(report);
+    assert_eq!(erased.error_code(), Some("E_IO"));
+    assert_eq!(erased.export().error_code.as_deref(), Some("E_IO"));
+}
+
+/// Verifies that fields attached through results keep their visibility.
+#[test]
+fn result_fields_keep_their_visibility() {
+    let report = Err::<(), _>(std::io::Error::other("boom"))
+        .sensitive_field("user", "alice")
+        .secret_field("token", "hunter2")
+        .expect_err("the result is an error");
+    let visibilities: Vec<_> = report
+        .context()
+        .fields()
+        .iter()
+        .map(|field| field.visibility)
+        .collect();
+    assert_eq!(visibilities, [Visibility::Sensitive, Visibility::Secret]);
+    assert!(report.export().fields.iter().all(|field| field.redacted));
 }
 
 #[test]
@@ -1169,21 +1193,21 @@ fn long_cause_chains_render_export_and_drop_without_overflowing() {
 fn escalated_reports_reuse_the_backtrace_of_their_chain_on_the_same_thread() {
     let report = Report::<TestError>::whatever("root");
     let once = report.escalate(OtherError(()));
-    assert!(!once.context().has_backtrace());
+    assert!(!once.context().backtrace().is_captured());
     let twice = once.escalate(TestError(()));
-    assert!(!twice.context().has_backtrace());
+    assert!(!twice.context().backtrace().is_captured());
 }
 
 #[test]
 fn escalated_reports_capture_a_backtrace_on_another_thread() {
     let report = Report::<TestError>::whatever("root");
-    let had_backtrace = report.context().has_backtrace();
+    let had_backtrace = report.context().backtrace().is_captured();
     // Backtraces are opt-in (`RUST_BACKTRACE=1`).
     let escalated = std::thread::spawn(move || {
         let escalated = report.escalate(OtherError(()));
-        assert_eq!(escalated.context().has_backtrace(), had_backtrace);
+        assert_eq!(escalated.context().backtrace().is_captured(), had_backtrace);
         let again = escalated.escalate(TestError(()));
-        assert!(!again.context().has_backtrace());
+        assert!(!again.context().backtrace().is_captured());
         again
     })
     .join()
@@ -1191,7 +1215,7 @@ fn escalated_reports_capture_a_backtrace_on_another_thread() {
     // Back on the thread that created the root, the nearest backtrace is from the other
     // thread.
     let returned = escalated.escalate(OtherError(()));
-    assert_eq!(returned.context().has_backtrace(), had_backtrace);
+    assert_eq!(returned.context().backtrace().is_captured(), had_backtrace);
 }
 
 /// Verifies that a deep chain of erased reports wrapping each other displays, renders,
@@ -1248,7 +1272,7 @@ fn deep_factor_chains_drop_without_overflowing() {
     on_small_stack(|| {
         let mut report = Report::<TestError>::whatever("root");
         for _ in 0..DEEP {
-            report = Report::<TestError>::whatever("level").with_factor(report);
+            report = Report::<TestError>::whatever("level").factor(report);
         }
         let text = format!("{report:#}");
         assert!(text.contains("further reports omitted"), "{text}");

@@ -45,7 +45,7 @@ macro_rules! bail {
 /// Create a freeform report.
 ///
 /// Takes a format string with arguments, like [`format!`], or any expression that
-/// converts into a [`Message`](crate::Message), e.g., a `String` variable.
+/// implements [`IntoText`](crate::IntoText), e.g., a `String` variable.
 #[macro_export]
 macro_rules! whatever {
     ($fmt:literal $(,)?) => {

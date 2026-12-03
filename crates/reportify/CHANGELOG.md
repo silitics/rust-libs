@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.0
+
+### Breaking Changes
+
+- `IntoMessage` and `IntoSuggestion` are one trait, `IntoText`. The `Message` and
+  `Suggestion` types are gone.
+- Builder methods drop the `with_` prefix: `Report::factor`, `Report::factors`,
+  `PrettyPanicOptions::report_to`, and `PrettyPanicOptions::field`. The setters of
+  `ExportOptions` are named after their fields: `include_sensitive`, `include_secrets`,
+  `include_backtrace`, and `include_spantrace`.
+- `install_pretty_panic_hook` takes `PrettyPanicOptions`, and
+  `install_pretty_panic_hook_with` is gone. Pass `PrettyPanicOptions::default()` for
+  the previous behavior.
+- `Field`, `Annotation`, and `SourceLocation` no longer implement `Serialize` or
+  `Deserialize`. Serializing a `Field` included secret values. Export reports to
+  serialize them.
+- `Annotation` is `#[non_exhaustive]`.
+- `Context::has_backtrace` and `Context::has_spantrace` are gone. Use
+  `context.backtrace().is_captured()` and the span trace's `status()`.
+- `Error::as_std_error` is hidden from the documentation, as only the implementation
+  for standard errors uses it.
+
+### Features
+
+- `ResultExt::sensitive_field` and `ResultExt::secret_field` attach redacted fields
+  to results, like the methods of `Report`.
+- `Report::error_code` returns the report's effective code, like
+  `ErasedReport::error_code`.
+- `ErasedReport::export`, `ErasedReport::print`, and `ErasedReport::eprint` match the
+  methods of `Report`.
+
 ## 0.3.0
 
 ### Breaking Changes

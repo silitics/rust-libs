@@ -7,20 +7,20 @@ use crate::value::{Value, Visibility};
 /// Options controlling machine export.
 ///
 /// `#[non_exhaustive]`, so a new option can be added later without breaking existing
-/// callers. Build one with [`ExportOptions::new`] and the `with_*` methods rather than a
+/// callers. Build one with [`ExportOptions::new`] and the builder methods rather than a
 /// struct literal:
 ///
 /// ```
 /// use reportify::export::ExportOptions;
 ///
-/// let options = ExportOptions::new().with_sensitive().with_secrets();
+/// let options = ExportOptions::new().include_sensitive().include_secrets();
 /// assert!(options.include_sensitive);
 /// assert!(options.include_secrets);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 // Four independent, orthogonal opt-in toggles, each redacted/excluded by default; not a
-// state machine, so a bitflag or enum encoding would only obscure the `with_*` builder.
+// state machine, so a bitflag or enum encoding would only obscure the builder.
 #[allow(clippy::struct_excessive_bools)]
 pub struct ExportOptions {
     /// Include sensitive fields.
@@ -42,28 +42,28 @@ impl ExportOptions {
 
     /// Include sensitive fields in the export.
     #[must_use]
-    pub fn with_sensitive(mut self) -> Self {
+    pub fn include_sensitive(mut self) -> Self {
         self.include_sensitive = true;
         self
     }
 
     /// Include secret fields in the export.
     #[must_use]
-    pub fn with_secrets(mut self) -> Self {
+    pub fn include_secrets(mut self) -> Self {
         self.include_secrets = true;
         self
     }
 
     /// Include the captured backtrace, if any, in the export.
     #[must_use]
-    pub fn with_backtrace(mut self) -> Self {
+    pub fn include_backtrace(mut self) -> Self {
         self.include_backtrace = true;
         self
     }
 
     /// Include the captured span trace, if any, in the export.
     #[must_use]
-    pub fn with_spantrace(mut self) -> Self {
+    pub fn include_spantrace(mut self) -> Self {
         self.include_spantrace = true;
         self
     }
@@ -162,9 +162,8 @@ pub struct ExportedReport {
     pub error_type: String,
     /// Code set on the report, or else the error's own code.
     pub error_code: Option<String>,
-    /// The line a rendered report starts with: the most recent
-    /// [`Message`](crate::Message) annotation, or else the error's own message, or else
-    /// the error type name.
+    /// The line a rendered report starts with: the most recent [`Annotation::Message`],
+    /// or else the error's own message, or else the error type name.
     pub headline: String,
     /// The error's own message, if it has one. `Whatever` types never carry their own
     /// message; their description is the headline.

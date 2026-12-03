@@ -3,7 +3,7 @@
 use std::fmt::{Debug, Display};
 use std::panic::Location;
 
-use crate::annotation::{IntoMessage, IntoSuggestion};
+use crate::annotation::IntoText;
 use crate::error::{Error, Whatever};
 use crate::report::Report;
 use crate::value::Value;
@@ -18,14 +18,14 @@ pub trait ErrorExt: Error + Sized {
 
     /// Convert this error into a freeform [`Whatever`] report, with this error as its
     /// cause.
-    fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Report<F>;
+    fn whatever<F: Whatever>(self, description: impl IntoText) -> Report<F>;
 
     /// Convert this error into a freeform [`Whatever`] report with a lazily computed
     /// description.
     fn whatever_with<F, M>(self, description: impl FnOnce(&Self) -> M) -> Report<F>
     where
         F: Whatever,
-        M: IntoMessage;
+        M: IntoText;
 }
 
 impl<E: Error> ErrorExt for E {
@@ -40,7 +40,7 @@ impl<E: Error> ErrorExt for E {
     }
 
     #[track_caller]
-    fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Report<F> {
+    fn whatever<F: Whatever>(self, description: impl IntoText) -> Report<F> {
         let new_error = F::from_error(&self);
         self.report().escalate(new_error).message(description)
     }
@@ -49,7 +49,7 @@ impl<E: Error> ErrorExt for E {
     fn whatever_with<F, M>(self, description: impl FnOnce(&Self) -> M) -> Report<F>
     where
         F: Whatever,
-        M: IntoMessage,
+        M: IntoText,
     {
         let description = description(&self);
         self.whatever(description)
@@ -59,6 +59,9 @@ impl<E: Error> ErrorExt for E {
 /// Extension trait for results, implemented both for `Result<T, E>` and for
 /// `Result<T, Report<E>>`. Every method returns `Result<T, Report<Err>>`, which is a new
 /// type for the former and simply `Self` for the latter.
+///
+/// There is no method for factors. They are usually collected before the report exists,
+/// so attach them to the report with [`Report::factors`].
 pub trait ResultExt<T, Err: Error> {
     /// Wrap the error, if any, in a [`Report`].
     ///
@@ -79,7 +82,7 @@ pub trait ResultExt<T, Err: Error> {
     /// # Errors
     ///
     /// Returns `Err` exactly when `self` was `Err`.
-    fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Result<T, Report<F>>;
+    fn whatever<F: Whatever>(self, description: impl IntoText) -> Result<T, Report<F>>;
 
     /// Convert the error, if any, into a freeform [`Whatever`] report with a lazily
     /// computed description.
@@ -90,14 +93,14 @@ pub trait ResultExt<T, Err: Error> {
     fn whatever_with<F, M>(self, description: impl FnOnce(&Err) -> M) -> Result<T, Report<F>>
     where
         F: Whatever,
-        M: IntoMessage;
+        M: IntoText;
 
     /// Add a message to the report, if any.
     ///
     /// # Errors
     ///
     /// Returns `Err` exactly when `self` was `Err`.
-    fn message(self, message: impl IntoMessage) -> Result<T, Report<Err>>;
+    fn message(self, message: impl IntoText) -> Result<T, Report<Err>>;
 
     /// Set a stable, machine-readable code on the report, if any. See [`Report::code`].
     ///
@@ -111,7 +114,7 @@ pub trait ResultExt<T, Err: Error> {
     /// # Errors
     ///
     /// Returns `Err` exactly when `self` was `Err`.
-    fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<Err>>;
+    fn suggestion(self, suggestion: impl IntoText) -> Result<T, Report<Err>>;
 
     /// Attach a public field to the report, if any.
     ///
@@ -119,6 +122,29 @@ pub trait ResultExt<T, Err: Error> {
     ///
     /// Returns `Err` exactly when `self` was `Err`.
     fn field(self, key: impl Into<String>, value: impl Into<Value>) -> Result<T, Report<Err>>;
+
+    /// Attach a sensitive field to the report, if any. See
+    /// [`Report::sensitive_field`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` exactly when `self` was `Err`.
+    fn sensitive_field(
+        self,
+        key: impl Into<String>,
+        value: impl Into<Value>,
+    ) -> Result<T, Report<Err>>;
+
+    /// Attach a secret field to the report, if any. See [`Report::secret_field`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` exactly when `self` was `Err`.
+    fn secret_field(
+        self,
+        key: impl Into<String>,
+        value: impl Into<Value>,
+    ) -> Result<T, Report<Err>>;
 
     /// Same as [`ResultExt::field`], formatting `value` with [`Display`].
     ///
@@ -179,7 +205,7 @@ pub trait ResultExt<T, Err: Error> {
     /// banner and (with `RUST_BACKTRACE` set) its separate, unfiltered backtrace, which
     /// would otherwise show up redundantly right next to the ones already inside the
     /// rendered report.
-    fn expect_ok(self, invariant: impl IntoMessage) -> T;
+    fn expect_ok(self, invariant: impl IntoText) -> T;
 }
 
 impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
@@ -205,7 +231,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Result<T, Report<F>> {
+    fn whatever<F: Whatever>(self, description: impl IntoText) -> Result<T, Report<F>> {
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(error.whatever(description)),
@@ -216,7 +242,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     fn whatever_with<F, M>(self, description: impl FnOnce(&E) -> M) -> Result<T, Report<F>>
     where
         F: Whatever,
-        M: IntoMessage,
+        M: IntoText,
     {
         match self {
             Ok(value) => Ok(value),
@@ -225,7 +251,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn message(self, message: impl IntoMessage) -> Result<T, Report<E>> {
+    fn message(self, message: impl IntoText) -> Result<T, Report<E>> {
         match self.report() {
             Ok(value) => Ok(value),
             Err(report) => Err(report.message(message)),
@@ -238,7 +264,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<E>> {
+    fn suggestion(self, suggestion: impl IntoText) -> Result<T, Report<E>> {
         match self.report() {
             Ok(value) => Ok(value),
             Err(report) => Err(report.suggestion(suggestion)),
@@ -250,6 +276,22 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
         // `Report::field` never reads the caller's location, so `map_err` is fine here;
         // only `self.report()`, which does, needs this function itself tracked.
         self.report().map_err(|report| report.field(key, value))
+    }
+
+    #[track_caller]
+    fn sensitive_field(
+        self,
+        key: impl Into<String>,
+        value: impl Into<Value>,
+    ) -> Result<T, Report<E>> {
+        self.report()
+            .map_err(|report| report.sensitive_field(key, value))
+    }
+
+    #[track_caller]
+    fn secret_field(self, key: impl Into<String>, value: impl Into<Value>) -> Result<T, Report<E>> {
+        self.report()
+            .map_err(|report| report.secret_field(key, value))
     }
 
     #[track_caller]
@@ -280,7 +322,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, E> {
     }
 
     #[track_caller]
-    fn expect_ok(self, invariant: impl IntoMessage) -> T {
+    fn expect_ok(self, invariant: impl IntoText) -> T {
         self.report().expect_ok(invariant)
     }
 }
@@ -319,7 +361,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     }
 
     #[track_caller]
-    fn whatever<F: Whatever>(self, description: impl IntoMessage) -> Result<T, Report<F>> {
+    fn whatever<F: Whatever>(self, description: impl IntoText) -> Result<T, Report<F>> {
         match self {
             Ok(value) => Ok(value),
             Err(report) => {
@@ -333,7 +375,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     fn whatever_with<F, M>(self, description: impl FnOnce(&E) -> M) -> Result<T, Report<F>>
     where
         F: Whatever,
-        M: IntoMessage,
+        M: IntoText,
     {
         match self {
             Ok(value) => Ok(value),
@@ -346,7 +388,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     }
 
     #[track_caller]
-    fn message(self, message: impl IntoMessage) -> Result<T, Report<E>> {
+    fn message(self, message: impl IntoText) -> Result<T, Report<E>> {
         match self {
             Ok(value) => Ok(value),
             Err(report) => Err(report.message(message)),
@@ -358,7 +400,7 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     }
 
     #[track_caller]
-    fn suggestion(self, suggestion: impl IntoSuggestion) -> Result<T, Report<E>> {
+    fn suggestion(self, suggestion: impl IntoText) -> Result<T, Report<E>> {
         match self {
             Ok(value) => Ok(value),
             Err(report) => Err(report.suggestion(suggestion)),
@@ -367,6 +409,18 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
 
     fn field(self, key: impl Into<String>, value: impl Into<Value>) -> Result<T, Report<E>> {
         self.map_err(|report| report.field(key, value))
+    }
+
+    fn sensitive_field(
+        self,
+        key: impl Into<String>,
+        value: impl Into<Value>,
+    ) -> Result<T, Report<E>> {
+        self.map_err(|report| report.sensitive_field(key, value))
+    }
+
+    fn secret_field(self, key: impl Into<String>, value: impl Into<Value>) -> Result<T, Report<E>> {
+        self.map_err(|report| report.secret_field(key, value))
     }
 
     fn field_display(self, key: impl Into<String>, value: impl Display) -> Result<T, Report<E>> {
@@ -432,14 +486,14 @@ impl<T, E: Error> ResultExt<T, E> for Result<T, Report<E>> {
     }
 
     #[track_caller]
-    fn expect_ok(self, invariant: impl IntoMessage) -> T {
+    fn expect_ok(self, invariant: impl IntoText) -> T {
         match self {
             Ok(value) => value,
             Err(report) => {
-                let message = invariant.into_message();
+                let invariant = invariant.into_text();
                 let escalated = report
                     .escalate(InvariantViolation)
-                    .message(format!("violated invariant: {}", message.text));
+                    .message(format!("violated invariant: {invariant}"));
                 // The payload goes wherever panic consumers send it, so it has no colors.
                 // The hook prints the colored rendering to the terminal.
                 let plain = crate::panic::decorate_with_pretty_panic_options(

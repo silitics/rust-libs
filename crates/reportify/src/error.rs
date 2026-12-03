@@ -47,7 +47,9 @@ pub trait Error: 'static + Send + Sync + Debug {
     /// This error as a standard error, if it is one.
     ///
     /// Lets an [`ErasedReport`](crate::ErasedReport) expose the error itself as its
-    /// source when a message annotation hides the error's own message.
+    /// source when a message annotation hides the error's own message. Implemented for
+    /// standard errors, and of no use for other types.
+    #[doc(hidden)]
     fn as_std_error(&self) -> Option<&(dyn StdError + 'static)> {
         None
     }

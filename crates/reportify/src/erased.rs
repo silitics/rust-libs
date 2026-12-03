@@ -311,6 +311,22 @@ impl ErasedReport {
         render::render(self.node(), options)
     }
 
+    /// Render and print the report to stdout, like [`Report::print`].
+    pub fn print(&self, options: RenderOptions) {
+        println!("{}", self.render(options.for_stdout()));
+    }
+
+    /// Render and print the report to stderr, like [`Report::eprint`].
+    pub fn eprint(&self, options: RenderOptions) {
+        eprintln!("{}", self.render(options.for_stderr()));
+    }
+
+    /// Export the report for machine consumption, like [`Report::export`].
+    #[must_use]
+    pub fn export(&self) -> crate::export::ExportedReport {
+        self.export_with(crate::export::ExportOptions::default())
+    }
+
     /// Export the report for machine consumption, like [`Report::export_with`].
     #[must_use]
     pub fn export_with(

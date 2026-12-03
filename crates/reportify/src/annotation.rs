@@ -7,8 +7,7 @@ use crate::location::SourceLocation;
 /// Carries only text. Fields always belong to the report's [`Context`](crate::Context) as
 /// a whole, never to a specific annotation. See [`Report::field`](crate::Report::field).
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(tag = "kind"))]
+#[non_exhaustive]
 pub enum Annotation {
     /// Part of the causal narrative: what was being attempted, or what happened.
     Message {
@@ -59,32 +58,15 @@ pub(crate) fn headline(annotations: &[Annotation]) -> Option<&str> {
         })
 }
 
-/// A message describing what was being attempted, or what happened.
-///
-/// Constructed by converting a value via [`IntoMessage`], implemented for `&str`/`String`
-/// and for closures, so plain string messages work out of the box.
-pub struct Message {
-    pub(crate) text: String,
-}
-
-impl Message {
-    /// Create a message.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
-    }
-}
-
-/// Conversion into a [`Message`].
+/// Conversion into the text of a message or suggestion.
 ///
 /// Implemented for strings and [`format_args!`], so `report.message("...")` works
-/// directly, and for
-/// `FnOnce() -> impl IntoMessage`, so `report.message(|| format!("..."))` works too,
-/// without paying for the `format!` unless the message is actually needed:
+/// directly, and for `FnOnce() -> impl IntoText`, so `report.message(|| format!("..."))`
+/// works too, without paying for the `format!` unless the text is actually needed:
 /// [`Report::message`](crate::Report::message)/
-/// [`ResultExt::message`](crate::ResultExt::message)
-/// only call [`IntoMessage::into_message`] once they already know there is a report to
-/// attach it to.
+/// [`ResultExt::message`](crate::ResultExt::message) and their suggestion counterparts
+/// only call [`IntoText::into_text`] once they already know there is a report to attach
+/// it to.
 ///
 /// ```
 /// use reportify::{ResultExt, new_whatever_type};
@@ -98,112 +80,47 @@ impl Message {
 ///     .unwrap_err();
 /// assert!(format!("{report}").contains("looked in /does/not/exist"));
 /// ```
-pub trait IntoMessage {
-    /// Convert `self` into a [`Message`].
-    fn into_message(self) -> Message;
+pub trait IntoText {
+    /// Convert `self` into text.
+    fn into_text(self) -> String;
 }
 
-impl IntoMessage for &str {
-    fn into_message(self) -> Message {
-        Message::new(self)
+impl IntoText for &str {
+    fn into_text(self) -> String {
+        self.to_owned()
     }
 }
 
-impl IntoMessage for String {
-    fn into_message(self) -> Message {
-        Message::new(self)
+impl IntoText for String {
+    fn into_text(self) -> String {
+        self
     }
 }
 
-impl IntoMessage for &String {
-    fn into_message(self) -> Message {
-        Message::new(self.as_str())
+impl IntoText for &String {
+    fn into_text(self) -> String {
+        self.clone()
     }
 }
 
-impl IntoMessage for std::borrow::Cow<'_, str> {
-    fn into_message(self) -> Message {
-        Message::new(self.into_owned())
+impl IntoText for std::borrow::Cow<'_, str> {
+    fn into_text(self) -> String {
+        self.into_owned()
     }
 }
 
-impl IntoMessage for std::fmt::Arguments<'_> {
-    fn into_message(self) -> Message {
-        Message::new(self.to_string())
+impl IntoText for std::fmt::Arguments<'_> {
+    fn into_text(self) -> String {
+        self.to_string()
     }
 }
 
-impl<F, M> IntoMessage for F
+impl<F, T> IntoText for F
 where
-    F: FnOnce() -> M,
-    M: IntoMessage,
+    F: FnOnce() -> T,
+    T: IntoText,
 {
-    fn into_message(self) -> Message {
-        self().into_message()
-    }
-}
-
-/// Forward-looking, actionable advice, e.g., "did you forget to run `x init`?".
-///
-/// Constructed the same way as [`Message`], via [`IntoSuggestion`].
-pub struct Suggestion {
-    pub(crate) text: String,
-}
-
-impl Suggestion {
-    /// Create a suggestion.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
-    }
-}
-
-/// Conversion into a [`Suggestion`].
-///
-/// Implemented the same way as [`IntoMessage`]: for strings and [`format_args!`], and for
-/// `FnOnce() -> impl IntoSuggestion`, evaluated lazily only once a report actually exists
-/// to attach it to.
-pub trait IntoSuggestion {
-    /// Convert `self` into a [`Suggestion`].
-    fn into_suggestion(self) -> Suggestion;
-}
-
-impl IntoSuggestion for &str {
-    fn into_suggestion(self) -> Suggestion {
-        Suggestion::new(self)
-    }
-}
-
-impl IntoSuggestion for String {
-    fn into_suggestion(self) -> Suggestion {
-        Suggestion::new(self)
-    }
-}
-
-impl IntoSuggestion for &String {
-    fn into_suggestion(self) -> Suggestion {
-        Suggestion::new(self.as_str())
-    }
-}
-
-impl IntoSuggestion for std::borrow::Cow<'_, str> {
-    fn into_suggestion(self) -> Suggestion {
-        Suggestion::new(self.into_owned())
-    }
-}
-
-impl IntoSuggestion for std::fmt::Arguments<'_> {
-    fn into_suggestion(self) -> Suggestion {
-        Suggestion::new(self.to_string())
-    }
-}
-
-impl<F, S> IntoSuggestion for F
-where
-    F: FnOnce() -> S,
-    S: IntoSuggestion,
-{
-    fn into_suggestion(self) -> Suggestion {
-        self().into_suggestion()
+    fn into_text(self) -> String {
+        self().into_text()
     }
 }

@@ -11,7 +11,6 @@ use std::panic::Location;
 /// [`Location`] is only borrowed for the duration of the hook call, so a location
 /// captured from it owns its file path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SourceLocation {
     /// File path.
     pub file: Cow<'static, str>,

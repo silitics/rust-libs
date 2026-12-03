@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "si-observability"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "clap",
  "console",
@@ -1418,6 +1418,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "tracing",
+ "tracing-error",
  "tracing-opentelemetry",
  "tracing-subscriber",
 ]

@@ -1,6 +1,6 @@
 [package]
 name = "si-observability"
-version = "0.1.4"
+version = "0.1.5"
 description = "This crate provides a reusable basis for developing applications with strong, built-in observability."
 edition = "2024"
 authors.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 console.workspace = true
 tracing.workspace = true
 
+tracing-error = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 clap = { workspace = true, optional = true, features = ["derive"] }
@@ -23,9 +24,12 @@ opentelemetry_sdk = { workspace = true, features = ["rt-tokio"], optional = true
 tracing-opentelemetry = { workspace = true, optional = true }
 
 [features]
-full = ["clap4", "otlp"]
+full = ["clap4", "otlp", "span-traces"]
 
 clap4 = ["dep:clap"]
+
+# Record the active spans for `tracing-error` span traces.
+span-traces = ["dep:tracing-error"]
 
 # Export logs and traces via OTLP.
 otlp = ["otlp-traces", "otlp-logs"]

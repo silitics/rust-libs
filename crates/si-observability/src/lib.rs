@@ -48,6 +48,10 @@
 //! Logging to stderr produces colorful output using ANSI codes in accordance with the
 //! [`clicolors` specification][clicolors].
 //!
+//! Applications that draw to the terminal themselves, e.g., progress bars, can pass a
+//! writer that coordinates with their drawing to
+//! [`Initializer::with_stderr_writer`].
+//!
 //! [clicolors]: https://bixense.com/clicolors/
 //!
 //! The environment variable `APP_LOG_FORMAT` can be set to one of the following log
@@ -107,12 +111,17 @@
 //!
 //! - `clap4`: Support for [`clap`][clap] (version 4) CLI arguments.
 //! - `otlp`: Support for exporting traces via [OTLP].
+//! - `span-traces`: Record the active spans for `tracing-error` span traces, such as
+//!   those that `reportify` captures.
 
 use core::fmt;
+use std::io;
+use std::sync::Arc;
 
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Subscriber};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, format};
+use tracing::{Event, Metadata, Subscriber};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter, format};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -136,6 +145,8 @@ pub struct Initializer {
     stderr_default_level: LevelFilter,
     /// Format used for logging to stderr.
     stderr_logging_format: Option<StderrLogFormat>,
+    /// Writer used for logging to stderr.
+    stderr_writer: StderrWriter,
 }
 
 impl Initializer {
@@ -145,7 +156,27 @@ impl Initializer {
             env_var_prefix: env_var_prefix.to_owned(),
             stderr_default_level: LevelFilter::INFO,
             stderr_logging_format: None,
+            stderr_writer: StderrWriter::new(io::stderr),
         }
+    }
+
+    /// Log to stderr through the given writer instead of writing to stderr directly.
+    ///
+    /// Colors still depend on whether stderr is a terminal.
+    pub fn with_stderr_writer<W>(mut self, writer: W) -> Self
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
+        self.stderr_writer = StderrWriter::new(writer);
+        self
+    }
+
+    /// Set the level of events logged to stderr unless `APP_LOG` says otherwise.
+    ///
+    /// Defaults to [`LevelFilter::INFO`].
+    pub fn with_stderr_default_level(mut self, level: LevelFilter) -> Self {
+        self.stderr_default_level = level;
+        self
     }
 
     /// Apply a configuration to the [`Initializer`].
@@ -155,7 +186,22 @@ impl Initializer {
     }
 
     /// Initialize observability functionality.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a global `tracing` subscriber has already been set. Use
+    /// [`Initializer::try_init`] to handle that case.
     pub fn init(self) -> FinalizeGuard {
+        self.try_init()
+            .expect("unable to set the global tracing subscriber")
+    }
+
+    /// Initialize observability functionality.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a global `tracing` subscriber has already been set.
+    pub fn try_init(self) -> Result<FinalizeGuard, InitError> {
         let stderr_filter = EnvFilter::builder()
             .with_default_directive(self.stderr_default_level.into())
             .with_env_var(format!("{}_LOG", self.env_var_prefix))
@@ -185,11 +231,14 @@ impl Initializer {
             ),
         };
         let stderr_layer = tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
+            .with_writer(self.stderr_writer.clone())
             .event_format(stderr_formatter)
             .with_filter(stderr_filter);
 
         let registry = tracing_subscriber::registry().with(stderr_layer);
+
+        #[cfg(feature = "span-traces")]
+        let registry = registry.with(tracing_error::ErrorLayer::default());
 
         #[cfg(feature = "otlp")]
         let (registry, otlp_guard) = {
@@ -197,12 +246,59 @@ impl Initializer {
             (registry.with(otlp_layer), otlp_guard)
         };
 
-        registry.init();
+        registry.try_init().map_err(InitError)?;
 
-        FinalizeGuard {
+        Ok(FinalizeGuard {
             #[cfg(feature = "otlp")]
             _otlp_guard: otlp_guard,
-        }
+        })
+    }
+}
+
+/// Error initializing observability functionality.
+#[derive(Debug)]
+pub struct InitError(tracing_subscriber::util::TryInitError);
+
+impl fmt::Display for InitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for InitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Writer for log messages to stderr, shared by clones of an [`Initializer`].
+#[derive(Clone)]
+struct StderrWriter(Arc<BoxMakeWriter>);
+
+impl StderrWriter {
+    fn new<W>(writer: W) -> Self
+    where
+        W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+    {
+        Self(Arc::new(BoxMakeWriter::new(writer)))
+    }
+}
+
+impl fmt::Debug for StderrWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("StderrWriter").finish_non_exhaustive()
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for StderrWriter {
+    type Writer = Box<dyn io::Write + 'writer>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+
+    fn make_writer_for(&'writer self, meta: &Metadata<'_>) -> Self::Writer {
+        self.0.make_writer_for(meta)
     }
 }
 
